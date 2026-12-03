@@ -46,7 +46,12 @@ void main() {
       expect(alert.latitude, 12.34);
       expect(alert.longitude, 56.78);
       expect(alert.status, 'active');
+<<<<<<< HEAD
       expect(alert.timestamp.millisecondsSinceEpoch, now.millisecondsSinceEpoch);
+=======
+      expect(
+          alert.timestamp.millisecondsSinceEpoch, now.millisecondsSinceEpoch);
+>>>>>>> a4fb99a (feat: initialize SafeNetic Flutter app with Firebase, backend services, and tests)
     });
   });
 }

@@ -150,7 +150,11 @@ class SosEventService {
 
       if (effectiveResult.status == 'failed' &&
           latestDelivery['fallbackEligible'] == true) {
+<<<<<<< HEAD
         return await _callFallback(docRef: docRef);
+=======
+        return _callFallback(docRef: docRef);
+>>>>>>> a4fb99a (feat: initialize SafeNetic Flutter app with Firebase, backend services, and tests)
       }
 
       return effectiveResult;
