@@ -122,3 +122,5 @@ __pycache__/
 # Firebase Service Account
 backend/serviceAccountKey.json
 **/serviceAccountKey.json
+# Widget Preview related
+.widget_preview/
