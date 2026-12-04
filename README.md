@@ -20,6 +20,10 @@ SafeNetic brings a manual emergency alert and automatic safety signals into one 
 
 > **Preview note:** The screens below are illustrative mockups based on the current app UI. Names, locations, and delivery statuses are sample data; these are not screenshots captured from a running device.
 
+## Project roadmap
+
+See the [SafeNetic Improvement Plan](docs/IMPROVEMENT_PLAN.md) for current priorities, implementation status, and guidance for contributors.
+
 ## App previews
 
 <table>
