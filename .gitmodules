@@ -1,0 +1,3 @@
+[submodule "assets/Dataset/MobiAct_Dataset_v2.0-MobiFall_Dataset_v2.0"]
+    path = assets/Dataset/MobiAct_Dataset_v2.0-MobiFall_Dataset_v2.0
+    url = https://github.codattarajkamble/MobiAct_Dataset_v2.0-MobiFall_Dataset_v2.0RY.git
