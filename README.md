@@ -1,3 +1,5 @@
+> **Backend setup notice:** SafeNetic's backend services are still being set up. SOS alerts and related guardian notifications may not be delivered reliably yet. Do not rely on the app for emergencies until the backend is configured and verified.
+
 <div align="center">
   <img src="assets/icon/app_icon.png" alt="SafeNetic app icon" width="104" />
   <h1>SafeNetic</h1>
