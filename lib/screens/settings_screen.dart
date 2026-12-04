@@ -14,6 +14,7 @@ import 'package:safenetic_app/constants/app_text_styles.dart';
 import 'package:safenetic_app/services/database_service.dart';
 import 'package:safenetic_app/services/ble_service.dart';
 import 'package:safenetic_app/models/user_model.dart';
+import 'package:safenetic_app/models/device_model.dart';
 import 'package:safenetic_app/constants/app_routes.dart';
 import 'package:safenetic_app/providers/settings_provider.dart';
 
@@ -236,82 +237,94 @@ class _SettingsScreenState extends State<SettingsScreen>
 
       // Safety & Security
       _animatedSection(2, _label('Safety & Security')),
-      _animatedSection(3, _glassCard([
-        _switchRow('Biometric Unlock', 'Use FaceID / Fingerprint',
-            Icons.fingerprint_rounded, u.biometricEnabled, (v) {
-          _updateUser(u, {'biometricEnabled': v});
-        }),
-        _glassDivider(),
-        _sliderRow(
-            'SOS Delay Timer',
-            '${u.sosDelay.clamp(5.0, 30.0).toInt()}s',
-            Icons.timer_outlined,
-            u.sosDelay.clamp(5.0, 30.0), (v) {
-          _updateUser(u, {'sosDelay': v});
-        }, min: 5, max: 30),
-        _glassDivider(),
-        _tapRow('Manage Guardians', 'Manage on Home Screen',
-            Icons.group_add_rounded, () => context.pop()),
-        _glassDivider(),
-        _tapRow('Guardian Push Link', 'Link devices for SOS push alerts',
-            Icons.notifications_active_rounded, () => context.push(AppRoutes.guardianLink)),
-      ])),
+      _animatedSection(
+          3,
+          _glassCard([
+            _switchRow('Biometric Unlock', 'Use FaceID / Fingerprint',
+                Icons.fingerprint_rounded, u.biometricEnabled, (v) {
+              _updateUser(u, {'biometricEnabled': v});
+            }),
+            _glassDivider(),
+            _sliderRow(
+                'SOS Delay Timer',
+                '${u.sosDelay.clamp(5.0, 30.0).toInt()}s',
+                Icons.timer_outlined,
+                u.sosDelay.clamp(5.0, 30.0), (v) {
+              _updateUser(u, {'sosDelay': v});
+            }, min: 5, max: 30),
+            _glassDivider(),
+            _tapRow('Manage Guardians', 'Manage on Home Screen',
+                Icons.group_add_rounded, () => context.pop()),
+            _glassDivider(),
+            _tapRow(
+                'Guardian Push Link',
+                'Link devices for SOS push alerts',
+                Icons.notifications_active_rounded,
+                () => context.push(AppRoutes.guardianLink)),
+          ])),
       const SizedBox(height: 28),
 
       // Detection
       _animatedSection(4, _label('Detection')),
-      _animatedSection(5, _glassCard([
-        _switchRow('AI Fall Detection', 'Auto-detect accidents via sensors',
-            Icons.sensors_rounded, _fallDetection, (v) {
-          setState(() => _fallDetection = v);
-          _savePref('ai_fall_detection_enabled', v);
-        }),
-        _glassDivider(),
-        Consumer<SettingsProvider>(
-          builder: (ctx, settings, _) => _switchRow(
-            'Noise Detection',
-            'Detect distress sounds (crashes, screams)',
-            Icons.graphic_eq_rounded,
-            settings.noiseDetectionEnabled,
-            (v) => settings.setNoiseDetectionEnabled(v),
-          ),
-        ),
-        _glassDivider(),
-        _switchRow('Voice Commands', 'Say "Cancel" to dismiss false alerts',
-            Icons.mic_rounded, _voiceCommands, (v) {
-          setState(() => _voiceCommands = v);
-          _savePref('voice_commands_enabled', v);
-        }),
-        _glassDivider(),
-        _tapRow(
-          'ML Developer Studio',
-          'Live inference test & raw sensor visualizations',
-          Icons.developer_board_rounded,
-          () => context.push(AppRoutes.mlTest),
-        ),
-        _glassDivider(),
-        _sliderRow(
-            'Sensitivity',
-            _sensitivityLabel(_sensitivity.clamp(0.0, 1.0)),
-            Icons.tune_rounded,
-            _sensitivity.clamp(0.0, 1.0), (v) {
-          setState(() => _sensitivity = v);
-          _savePref('fall_sensitivity', v);
-        }, min: 0, max: 1),
-      ])),
+      _animatedSection(
+          5,
+          _glassCard([
+            _switchRow('AI Fall Detection', 'Auto-detect accidents via sensors',
+                Icons.sensors_rounded, _fallDetection, (v) {
+              setState(() => _fallDetection = v);
+              _savePref('ai_fall_detection_enabled', v);
+            }),
+            _glassDivider(),
+            Consumer<SettingsProvider>(
+              builder: (ctx, settings, _) => _switchRow(
+                'Noise Detection',
+                'Detect distress sounds (crashes, screams)',
+                Icons.graphic_eq_rounded,
+                settings.noiseDetectionEnabled,
+                (v) => settings.setNoiseDetectionEnabled(v),
+              ),
+            ),
+            _glassDivider(),
+            _switchRow('Voice Commands', 'Say "Cancel" to dismiss false alerts',
+                Icons.mic_rounded, _voiceCommands, (v) {
+              setState(() => _voiceCommands = v);
+              _savePref('voice_commands_enabled', v);
+            }),
+            _glassDivider(),
+            _tapRow(
+              'ML Developer Studio',
+              'Live inference test & raw sensor visualizations',
+              Icons.developer_board_rounded,
+              () => context.push(AppRoutes.mlTest),
+            ),
+            _glassDivider(),
+            _sliderRow(
+                'Sensitivity',
+                _sensitivityLabel(_sensitivity.clamp(0.0, 1.0)),
+                Icons.tune_rounded,
+                _sensitivity.clamp(0.0, 1.0), (v) {
+              setState(() => _sensitivity = v);
+              _savePref('fall_sensitivity', v);
+            }, min: 0, max: 1),
+          ])),
       const SizedBox(height: 28),
 
       // General
       _animatedSection(6, _label('General')),
-      _animatedSection(7, _glassCard([
-        _switchRow('Push Notifications', 'Receive alerts from guardians',
-            Icons.notifications_active_rounded, u.notificationsEnabled, (v) {
-          _updateUser(u, {'notificationsEnabled': v});
-        }),
-        _glassDivider(),
-        _tapRow('Background Location', 'Managed by OS permissions',
-            Icons.location_on_rounded, null),
-      ])),
+      _animatedSection(
+          7,
+          _glassCard([
+            _switchRow(
+                'Push Notifications',
+                'Receive alerts from guardians',
+                Icons.notifications_active_rounded,
+                u.notificationsEnabled, (v) {
+              _updateUser(u, {'notificationsEnabled': v});
+            }),
+            _glassDivider(),
+            _tapRow('Background Location', 'Managed by OS permissions',
+                Icons.location_on_rounded, null),
+          ])),
       const SizedBox(height: 28),
 
       // Wearable
@@ -537,8 +550,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     color: AppColors.primary.withAlpha(20),
                     borderRadius:
                         BorderRadius.circular(AppConstants.radiusSmall),
-                    border:
-                        Border.all(color: AppColors.primary.withAlpha(40)),
+                    border: Border.all(color: AppColors.primary.withAlpha(40)),
                   ),
                   child: Text(valLabel,
                       style: AppTextStyles.labelLarge
@@ -555,8 +567,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               inactiveTrackColor: Colors.white.withAlpha(12),
               thumbColor: AppColors.primary,
               overlayColor: AppColors.primary.withAlpha(30),
-              thumbShape:
-                  const RoundSliderThumbShape(enabledThumbRadius: 7),
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
             ),
             child: Slider(
               value: val,
@@ -643,95 +654,95 @@ class _SettingsScreenState extends State<SettingsScreen>
         border: Border.all(color: Colors.white.withAlpha(20), width: 1),
       ),
       child: Row(
-            children: [
-              // Avatar with glow
-              Container(
-                width: 58,
-                height: 58,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: const LinearGradient(
-                    colors: [AppColors.primary, AppColors.primaryDark],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.primary.withAlpha(60),
-                      blurRadius: 16,
-                      spreadRadius: 2,
-                    ),
-                  ],
-                ),
-                child: Center(
-                  child: Text(initials,
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w700)),
-                ),
+        children: [
+          // Avatar with glow
+          Container(
+            width: 58,
+            height: 58,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                colors: [AppColors.primary, AppColors.primaryDark],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
               ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      u.name.isEmpty ? 'Set Name' : u.name,
-                      style: AppTextStyles.h3,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: AppColors.success,
-                            boxShadow: [
-                              BoxShadow(
-                                color: AppColors.success.withAlpha(80),
-                                blurRadius: 6,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            u.phone.isEmpty ? 'Set Phone' : u.phone,
-                            style: AppTextStyles.bodyMedium,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.primary.withAlpha(60),
+                  blurRadius: 16,
+                  spreadRadius: 2,
                 ),
-              ),
-              _glassIconButton(
-                icon: Icons.edit_rounded,
-                onPressed: () async {
-                  final result = await context
-                      .push<Map<String, dynamic>>(AppRoutes.profile, extra: {
-                    'name': u.name,
-                    'phone': u.phone,
-                  });
-                  if (result != null) {
-                    _updateUser(u, {
-                      'name': result['name'],
-                      'phone': result['phone'],
-                    });
-                  }
-                },
-              ),
-            ],
+              ],
+            ),
+            child: Center(
+              child: Text(initials,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700)),
+            ),
           ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  u.name.isEmpty ? 'Set Name' : u.name,
+                  style: AppTextStyles.h3,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppColors.success,
+                        boxShadow: [
+                          BoxShadow(
+                            color: AppColors.success.withAlpha(80),
+                            blurRadius: 6,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        u.phone.isEmpty ? 'Set Phone' : u.phone,
+                        style: AppTextStyles.bodyMedium,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          _glassIconButton(
+            icon: Icons.edit_rounded,
+            onPressed: () async {
+              final result = await context
+                  .push<Map<String, dynamic>>(AppRoutes.profile, extra: {
+                'name': u.name,
+                'phone': u.phone,
+              });
+              if (result != null) {
+                _updateUser(u, {
+                  'name': result['name'],
+                  'phone': result['phone'],
+                });
+              }
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -968,15 +979,13 @@ class _SettingsScreenState extends State<SettingsScreen>
           height: 52,
           decoration: BoxDecoration(
             color: AppColors.error.withAlpha(12),
-            borderRadius:
-                BorderRadius.circular(AppConstants.radiusMedium),
+            borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
             border: Border.all(color: AppColors.error.withAlpha(40)),
           ),
           child: const Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.logout_rounded,
-                  size: 20, color: AppColors.error),
+              Icon(Icons.logout_rounded, size: 20, color: AppColors.error),
               SizedBox(width: 10),
               Text('Log Out',
                   style: TextStyle(
@@ -1023,133 +1032,144 @@ class _SettingsScreenState extends State<SettingsScreen>
               border: Border.all(color: Colors.white.withAlpha(15)),
             ),
             child: StreamBuilder<List<ScanResult>>(
-                  stream: ble.scanResults,
-                  builder: (context, snapshot) {
-                    final devices = snapshot.data ?? [];
-                    return Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              stream: ble.scanResults,
+              builder: (context, snapshot) {
+                final devices = snapshot.data ?? [];
+                return Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Handle
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 20),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withAlpha(30),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          // Handle
-                          Center(
-                            child: Container(
-                              width: 40,
-                              height: 4,
-                              margin: const EdgeInsets.only(bottom: 20),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withAlpha(30),
-                                borderRadius: BorderRadius.circular(2),
-                              ),
+                          const Text('Scanning for Devices',
+                              style: AppTextStyles.h3),
+                          _glassIconButton(
+                            icon: Icons.close_rounded,
+                            onPressed: () {
+                              ble.stopScan();
+                              Navigator.pop(ctx);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      if (devices.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 30),
+                          child: Center(
+                            child: Column(
+                              children: [
+                                SizedBox(
+                                  width: 44,
+                                  height: 44,
+                                  child: CircularProgressIndicator(
+                                    color: AppColors.info,
+                                    strokeWidth: 3,
+                                    backgroundColor: Colors.white.withAlpha(10),
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                const Text('Looking for nearby devices...',
+                                    style: AppTextStyles.bodyMedium),
+                              ],
                             ),
                           ),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              const Text('Scanning for Devices',
-                                  style: AppTextStyles.h3),
-                              _glassIconButton(
-                                icon: Icons.close_rounded,
-                                onPressed: () {
-                                  ble.stopScan();
-                                  Navigator.pop(ctx);
-                                },
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 16),
-                          if (devices.isEmpty)
-                            Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 30),
-                              child: Center(
-                                child: Column(
+                        )
+                      else
+                        ...devices.take(8).map((r) => Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withAlpha(8),
+                                  borderRadius: BorderRadius.circular(
+                                      AppConstants.radiusMedium),
+                                  border: Border.all(
+                                      color: Colors.white.withAlpha(10)),
+                                ),
+                                child: Row(
                                   children: [
-                                    SizedBox(
-                                      width: 44,
-                                      height: 44,
-                                      child: CircularProgressIndicator(
-                                        color: AppColors.info,
-                                        strokeWidth: 3,
-                                        backgroundColor:
-                                            Colors.white.withAlpha(10),
+                                    _glowingIcon(Icons.bluetooth_rounded,
+                                        color: AppColors.info),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(r.device.platformName,
+                                              style: AppTextStyles.bodyLarge),
+                                          Text('Signal: ${r.rssi} dBm',
+                                              style: AppTextStyles.bodySmall),
+                                        ],
                                       ),
                                     ),
-                                    const SizedBox(height: 16),
-                                    const Text('Looking for nearby devices...',
-                                        style: AppTextStyles.bodyMedium),
+                                    _glassPill(
+                                      label: 'Pair',
+                                      color: AppColors.info,
+                                      onTap: () async {
+                                        final messenger =
+                                            ScaffoldMessenger.of(context);
+                                        await ble.stopScan();
+                                        final ok = await ble.connect(r.device);
+                                        if (ok) {
+                                          final devices =
+                                              await _dbService?.devices.first ??
+                                                  [];
+                                          final id = r.device.remoteId.str;
+                                          if (!devices
+                                              .any((d) => d.macAddress == id)) {
+                                            await _dbService
+                                                ?.addDevice(DeviceModel(
+                                              id: '',
+                                              name: r.device.platformName,
+                                              type: 'Smart Watch',
+                                              macAddress: id,
+                                              isConnected: true,
+                                            ));
+                                          }
+                                        }
+                                        if (ctx.mounted) {
+                                          Navigator.pop(ctx);
+                                        }
+                                        if (mounted) {
+                                          setState(() {});
+                                          messenger.showSnackBar(SnackBar(
+                                            content: Text(ok
+                                                ? 'Connected to ${r.device.platformName}'
+                                                : 'Failed to connect'),
+                                            backgroundColor: ok
+                                                ? AppColors.success
+                                                : AppColors.error,
+                                          ));
+                                        }
+                                      },
+                                    ),
                                   ],
                                 ),
                               ),
-                            )
-                          else
-                            ...devices.take(8).map((r) => Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 4),
-                                  child: Container(
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withAlpha(8),
-                                      borderRadius: BorderRadius.circular(
-                                          AppConstants.radiusMedium),
-                                      border: Border.all(
-                                          color: Colors.white.withAlpha(10)),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        _glowingIcon(
-                                            Icons.bluetooth_rounded,
-                                            color: AppColors.info),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(r.device.platformName,
-                                                  style:
-                                                      AppTextStyles.bodyLarge),
-                                              Text('Signal: ${r.rssi} dBm',
-                                                  style:
-                                                      AppTextStyles.bodySmall),
-                                            ],
-                                          ),
-                                        ),
-                                        _glassPill(
-                                          label: 'Pair',
-                                          color: AppColors.info,
-                                          onTap: () async {
-                                            final messenger =
-                                                ScaffoldMessenger.of(context);
-                                            await ble.stopScan();
-                                            final ok =
-                                                await ble.connect(r.device);
-                                            if (ctx.mounted) {
-                                              Navigator.pop(ctx);
-                                            }
-                                            if (mounted) {
-                                              setState(() {});
-                                              messenger.showSnackBar(SnackBar(
-                                                content: Text(ok
-                                                    ? 'Connected to ${r.device.platformName}'
-                                                    : 'Failed to connect'),
-                                                backgroundColor: ok
-                                                    ? AppColors.success
-                                                    : AppColors.error,
-                                              ));
-                                            }
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                )),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+                            )),
+                    ],
+                  ),
+                );
+              },
+            ),
           );
         },
       );

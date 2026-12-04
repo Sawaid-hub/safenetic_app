@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math';
-// dart:typed_data types (Uint8List, Float64List, ByteData) are provided by flutter/foundation.dart
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_sound/flutter_sound.dart';
@@ -58,9 +58,11 @@ class AudioService {
 
   // Precomputed mel filterbank matrix [nMels × nBins]
   late final List<List<double>> _melFilterbank;
+  late final List<int> _melFilterStarts;
+  late final List<int> _melFilterEnds;
 
   // Callback for when spectrogram image is ready (TFLite path)
-  Function(List<List<List<double>>> spectrogramImage)? _onFeaturesReady;
+  Function(ByteBuffer spectrogramData)? _onFeaturesReady;
 
   // ── Amplitude / Waveform stream ──────────────────────────────────────────
   /// Broadcasts RMS amplitude in dB [-60, 0] range per audio chunk.
@@ -126,8 +128,7 @@ class AudioService {
   static double _hzToMel(double hz) => 2595.0 * log(1.0 + hz / 700.0) / ln10;
 
   /// Convert Mel scale to Hz: f = 700 * (10^(m/2595) - 1)
-  static double _melToHz(double mel) =>
-      700.0 * (pow(10.0, mel / 2595.0) - 1.0);
+  static double _melToHz(double mel) => 700.0 * (pow(10.0, mel / 2595.0) - 1.0);
 
   /// Build triangular mel filterbank matrix [nMels × nBins].
   /// Each row is one triangular filter spanning the appropriate frequency range.
@@ -171,6 +172,16 @@ class AudioService {
 
       return filter;
     });
+    _melFilterStarts = List.generate(
+      nMels,
+      (m) => bins[m].clamp(0, nBins),
+      growable: false,
+    );
+    _melFilterEnds = List.generate(
+      nMels,
+      (m) => bins[m + 2].clamp(0, nBins),
+      growable: false,
+    );
 
     if (kDebugMode) {
       print('   Mel filterbank: $nMels filters × $nBins bins');
@@ -194,7 +205,7 @@ class AudioService {
   /// Start listening and call [onFeatures] with extracted spectrogram images
   /// of shape [256, 256, 3].
   Future<void> startListening({
-    required Function(List<List<List<double>>> spectrogramImage) onFeatures,
+    required Function(ByteBuffer spectrogramData) onFeatures,
   }) async {
     if (!_isInitialized) {
       // Attempt to initialize if not done yet
@@ -316,7 +327,7 @@ class AudioService {
   ///       → Normalize [0, 1]
   ///       → Nearest-neighbor resize to 256×256
   ///       → Replicate to 3 channels (grayscale → RGB)
-  List<List<List<double>>>? _extractSpectrogramImage(List<double> audio) {
+  ByteBuffer? _extractSpectrogramImage(List<double> audio) {
     try {
       const nBins = nFft ~/ 2 + 1; // 513
       final List<List<double>> melFrames = [];
@@ -344,7 +355,7 @@ class AudioService {
         final melEnergies = List<double>.filled(nMels, 0.0);
         for (int m = 0; m < nMels; m++) {
           double s = 0.0;
-          for (int k = 0; k < nBins; k++) {
+          for (int k = _melFilterStarts[m]; k < _melFilterEnds[m]; k++) {
             s += _melFilterbank[m][k] * power[k];
           }
           melEnergies[m] = s;
@@ -383,22 +394,26 @@ class AudioService {
       // Rows = mel bins (low freq at bottom → flip vertically)
       // Cols = time frames
       // Replicate grayscale value to 3 channels for MobileNetV2 RGB input
-      final image = List.generate(spectrogramSize, (row) {
+      final image = Float32List(spectrogramSize * spectrogramSize * 3);
+      for (int row = 0; row < spectrogramSize; row++) {
         // Flip vertically: row 0 = highest mel bin
         final srcRow = ((spectrogramSize - 1 - row) * nMels / spectrogramSize)
             .floor()
             .clamp(0, nMels - 1);
-        return List.generate(spectrogramSize, (col) {
+        for (int col = 0; col < spectrogramSize; col++) {
           final srcCol =
               (col * nFrames / spectrogramSize).floor().clamp(0, nFrames - 1);
           final val = range > 0
               ? ((spectrogram[srcRow][srcCol] - minVal) / range).clamp(0.0, 1.0)
               : 0.0;
-          return [val, val, val]; // grayscale → RGB
-        });
-      });
+          final offset = (row * spectrogramSize + col) * 3;
+          image[offset] = val;
+          image[offset + 1] = val;
+          image[offset + 2] = val;
+        }
+      }
 
-      return image;
+      return image.buffer;
     } catch (e) {
       if (kDebugMode) {
         print('Spectrogram extraction error: $e');

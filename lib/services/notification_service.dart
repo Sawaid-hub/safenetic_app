@@ -247,7 +247,12 @@ class NotificationService {
     double? longitude,
     required String alertType,
   }) {
-    final trigger = alertType == 'fall' ? 'FALL DETECTED' : 'SOS ACTIVATED';
+    final trigger = switch (alertType) {
+      'fall' => 'FALL DETECTED',
+      'noise' || 'distress' => 'DISTRESS NOISE DETECTED',
+      'motion' => 'MOTION ANOMALY DETECTED',
+      _ => 'SOS ACTIVATED',
+    };
     final buffer = StringBuffer();
 
     buffer.writeln('🚨 SAFENETIC EMERGENCY ALERT 🚨');

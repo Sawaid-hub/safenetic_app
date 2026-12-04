@@ -30,6 +30,33 @@ void main() {
       expect(message, contains('SOS ACTIVATED for Jane Doe'));
       expect(message, contains('Location: Unavailable'));
     });
+
+    test('buildEmergencyMessage() handles distress, noise, and motion types',
+        () {
+      final service = NotificationService.instance;
+
+      expect(
+        service.buildEmergencyMessage(
+          userName: 'Sam',
+          alertType: 'distress',
+        ),
+        contains('DISTRESS NOISE DETECTED for Sam'),
+      );
+      expect(
+        service.buildEmergencyMessage(
+          userName: 'Sam',
+          alertType: 'noise',
+        ),
+        contains('DISTRESS NOISE DETECTED for Sam'),
+      );
+      expect(
+        service.buildEmergencyMessage(
+          userName: 'Sam',
+          alertType: 'motion',
+        ),
+        contains('MOTION ANOMALY DETECTED for Sam'),
+      );
+    });
   });
 
   group('EmergencyAlertResult', () {

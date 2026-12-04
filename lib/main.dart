@@ -11,7 +11,6 @@ import 'package:safenetic_app/router/app_router.dart';
 import 'package:safenetic_app/theme/app_theme.dart';
 import 'package:safenetic_app/services/background_service.dart';
 import 'package:safenetic_app/services/guardian_fcm_service.dart';
-import 'package:safenetic_app/screens/sos_incoming_alert_screen.dart';
 
 final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
     FlutterLocalNotificationsPlugin();
@@ -49,16 +48,7 @@ void main() async {
     settings: initSettings,
     onDidReceiveNotificationResponse: (NotificationResponse response) {
       debugPrint('Notification tapped: ${response.payload}');
-      if (response.payload != null && response.payload!.isNotEmpty) {
-        navigatorKey.currentState?.push(
-          MaterialPageRoute(
-            builder: (_) => const SosIncomingAlertScreen(
-              userName: 'Protected User',
-              alertType: 'manual',
-            ),
-          ),
-        );
-      }
+      GuardianFcmService.instance.handleNotificationTap(response.payload);
     },
   );
 

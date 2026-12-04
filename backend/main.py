@@ -239,7 +239,7 @@ async def trigger_sos(
 
         if alert_type == 'fall':
             trigger_text = '⚠️ FALL DETECTED'
-        elif alert_type == 'noise':
+        elif alert_type in ('noise', 'distress'):
             trigger_text = '🔊 DISTRESS NOISE DETECTED'
         elif alert_type == 'motion':
             trigger_text = '📳 MOTION ANOMALY DETECTED'

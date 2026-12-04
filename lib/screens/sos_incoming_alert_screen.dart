@@ -98,6 +98,7 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
       case 'fall':
         return '⚠️ FALL DETECTED';
       case 'noise':
+      case 'distress':
         return '🔊 DISTRESS NOISE';
       case 'motion':
         return '📳 MOTION ANOMALY';
@@ -111,6 +112,7 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
       case 'fall':
         return '${widget.userName} may have fallen and needs help.';
       case 'noise':
+      case 'distress':
         return 'Distress sounds detected from ${widget.userName}.';
       case 'motion':
         return 'Unusual motion pattern detected from ${widget.userName}.';
@@ -124,6 +126,7 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
       case 'fall':
         return Icons.personal_injury_rounded;
       case 'noise':
+      case 'distress':
         return Icons.record_voice_over_rounded;
       case 'motion':
         return Icons.directions_run_rounded;

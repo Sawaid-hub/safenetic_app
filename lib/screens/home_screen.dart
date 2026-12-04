@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -23,6 +24,13 @@ import 'package:safenetic_app/constants/app_constants.dart';
 import 'package:safenetic_app/constants/app_text_styles.dart';
 import 'package:safenetic_app/widgets/dashboard/status_card.dart';
 import 'package:safenetic_app/widgets/dashboard/sos_button.dart';
+
+class _LocationViewState {
+  const _LocationViewState(this.location, this.address);
+
+  final loc.LocationData? location;
+  final String address;
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -61,9 +69,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   // Live location
   loc.LocationData? _currentLocation;
+  final ValueNotifier<_LocationViewState> _locationView =
+      ValueNotifier(const _LocationViewState(null, 'Getting location...'));
+  DateTime? _lastMapCameraUpdate;
   StreamSubscription<loc.LocationData>? _locationSubscription;
   GoogleMapController? _mapController;
-  String _locationAddress = 'Getting location...';
 
   // Dark map style
   static const String _darkMapStyle = '''[
@@ -129,10 +139,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       final hasPermission = await locationService.checkLocationPermission();
       if (!hasPermission) {
         if (mounted) {
-          setState(() => _locationAddress = 'Location denied');
+          _locationView.value =
+              const _LocationViewState(null, 'Location denied');
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Location permission is required for emergency alerts.'),
+              content:
+                  Text('Location permission is required for emergency alerts.'),
               backgroundColor: AppColors.error,
               behavior: SnackBarBehavior.floating,
             ),
@@ -144,11 +156,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       // Get initial location
       final initial = await locationService.getCurrentLocation();
       if (initial != null && mounted) {
-        setState(() {
-          _currentLocation = initial;
-          _locationAddress =
-              '${initial.latitude?.toStringAsFixed(4)}, ${initial.longitude?.toStringAsFixed(4)}';
-        });
+        _publishLocation(initial, moveCamera: true);
       }
 
       // Listen for updates
@@ -160,20 +168,35 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       );
       _locationSubscription = location.onLocationChanged.listen((locData) {
         if (mounted) {
-          setState(() {
-            _currentLocation = locData;
-            _locationAddress =
-                '${locData.latitude?.toStringAsFixed(4)}, ${locData.longitude?.toStringAsFixed(4)}';
-          });
-          _mapController?.animateCamera(
-            CameraUpdate.newLatLng(
-              LatLng(locData.latitude ?? 0, locData.longitude ?? 0),
-            ),
-          );
+          _publishLocation(locData);
         }
       });
     } catch (e) {
       debugPrint('Location updates error: $e');
+    }
+  }
+
+  void _publishLocation(loc.LocationData location, {bool moveCamera = false}) {
+    _currentLocation = location;
+    _locationView.value = _LocationViewState(
+      location,
+      '${location.latitude?.toStringAsFixed(4)}, ${location.longitude?.toStringAsFixed(4)}',
+    );
+
+    final now = DateTime.now();
+    final shouldMoveCamera = moveCamera ||
+        _lastMapCameraUpdate == null ||
+        now.difference(_lastMapCameraUpdate!) >= const Duration(seconds: 15);
+    final latitude = location.latitude;
+    final longitude = location.longitude;
+    if (shouldMoveCamera &&
+        _mapController != null &&
+        latitude != null &&
+        longitude != null) {
+      _lastMapCameraUpdate = now;
+      _mapController!.animateCamera(
+        CameraUpdate.newLatLng(LatLng(latitude, longitude)),
+      );
     }
   }
 
@@ -192,13 +215,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Future<void> _initFallDetection() async {
     try {
       await _mlService.initialize();
-      
+
       // Listen for background emergencies sent to the main isolate
       FlutterBackgroundService().on('onEmergencyEvent').listen((event) {
         if (mounted && event != null) {
           final type = event['type'] as String?;
           final confidence = event['confidence'] as double?;
-          
+
           if (type == 'motion' && !_isFallDetected) {
             _onFallDetected(confidence ?? 0.85);
           } else if (type == 'noise' && !_isFallDetected) {
@@ -208,7 +231,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       });
 
       if (_isFallDetectionEnabled && mounted) {
-        final noiseEnabled = context.read<SettingsProvider>().noiseDetectionEnabled;
+        final noiseEnabled =
+            context.read<SettingsProvider>().noiseDetectionEnabled;
         _mlService.startMonitoring(
           noiseEnabled: noiseEnabled,
           onMotion: (isAnomaly, confidence) {
@@ -252,26 +276,30 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final description = isFall
         ? 'A fall was detected. Emergency alert will be sent automatically.'
         : 'A distress sound was detected. Emergency alert will be sent automatically.';
+    var countdownStarted = false;
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) {
-          _fallAlertTimer?.cancel();
-          _fallAlertTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-            if (!mounted) {
-              timer.cancel();
-              return;
-            }
-            if (_fallCountdown <= 1) {
-              timer.cancel();
-              Navigator.of(dialogContext).pop();
-              _triggerAutoSOS(alertType: alertType);
-            } else {
-              setDialogState(() => _fallCountdown--);
-              setState(() {});
-            }
-          });
+          if (!countdownStarted) {
+            countdownStarted = true;
+            _fallAlertTimer?.cancel();
+            _fallAlertTimer =
+                Timer.periodic(const Duration(seconds: 1), (timer) {
+              if (!mounted) {
+                timer.cancel();
+                return;
+              }
+              if (_fallCountdown <= 1) {
+                timer.cancel();
+                Navigator.of(dialogContext).pop();
+                _triggerAutoSOS(alertType: alertType);
+              } else {
+                setDialogState(() => _fallCountdown--);
+              }
+            });
+          }
 
           return AlertDialog(
             backgroundColor: const Color(0xFF2C2C2C),
@@ -400,6 +428,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _userDataSubscription?.cancel();
     _bleSubscription?.cancel();
     _locationSubscription?.cancel();
+    _locationView.dispose();
     super.dispose();
   }
 
@@ -471,35 +500,39 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         title: 'Share Location With',
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          children: _latestGuardians.map((g) => _glassListTile(
-            leading: Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0xFF25D366).withAlpha(25),
-                border: Border.all(color: const Color(0xFF25D366).withAlpha(60)),
-              ),
-              child: Center(
-                child: Text(g.name[0].toUpperCase(),
-                    style: const TextStyle(
-                        color: Color(0xFF25D366),
-                        fontWeight: FontWeight.w700,
-                        fontSize: 16)),
-              ),
-            ),
-            title: g.name,
-            subtitle: g.phone,
-            trailing: Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF25D366).withAlpha(20),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(Icons.send, color: Color(0xFF25D366), size: 18),
-            ),
-            onTap: () => Navigator.pop(ctx, g),
-          )).toList(),
+          children: _latestGuardians
+              .map((g) => _glassListTile(
+                    leading: Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xFF25D366).withAlpha(25),
+                        border: Border.all(
+                            color: const Color(0xFF25D366).withAlpha(60)),
+                      ),
+                      child: Center(
+                        child: Text(g.name[0].toUpperCase(),
+                            style: const TextStyle(
+                                color: Color(0xFF25D366),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 16)),
+                      ),
+                    ),
+                    title: g.name,
+                    subtitle: g.phone,
+                    trailing: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF25D366).withAlpha(20),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(Icons.send,
+                          color: Color(0xFF25D366), size: 18),
+                    ),
+                    onTap: () => Navigator.pop(ctx, g),
+                  ))
+              .toList(),
         ),
       ),
     );
@@ -508,12 +541,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
     // Clean phone number (remove non-digits except +)
     String phone = guardian.phone.replaceAll(RegExp(r'[^\d+]'), '');
-    
+
     // First, if it starts with '00', treat it as '+'
     if (phone.startsWith('00')) {
       phone = '+${phone.substring(2)}';
     }
-    
+
     // If no country code, assume Pakistan (+92)
     if (!phone.startsWith('+')) {
       if (phone.startsWith('0')) {
@@ -524,7 +557,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         phone = '+92$phone';
       }
     }
-    
+
     // Send location via SMS (silent text)
     // Remove '+' for SMS format
     phone = phone.replaceAll('+', '');
@@ -670,8 +703,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 const SizedBox(width: 6),
               ],
               Text(label,
-                  style: AppTextStyles.buttonSmall.copyWith(
-                      color: color, fontSize: 13)),
+                  style: AppTextStyles.buttonSmall
+                      .copyWith(color: color, fontSize: 13)),
             ],
           ),
         ),
@@ -728,7 +761,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           children: [
             Center(
               child: Container(
-                width: 40, height: 4,
+                width: 40,
+                height: 4,
                 margin: const EdgeInsets.only(bottom: 20),
                 decoration: BoxDecoration(
                   color: Colors.white.withAlpha(30),
@@ -813,7 +847,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: ClipRRect(
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
               child: AppBar(
                 backgroundColor: AppColors.background.withAlpha(180),
                 elevation: 0,
@@ -845,31 +879,43 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(height: kToolbarHeight + MediaQuery.of(context).padding.top + 16),
+              SizedBox(
+                  height:
+                      kToolbarHeight + MediaQuery.of(context).padding.top + 16),
 
               // Status Card
-              _staggered(0, StatusCard(
-                statusController: _statusController,
-                statusScaleAnimation: _statusScaleAnimation,
-              )),
+              _staggered(
+                  0,
+                  RepaintBoundary(
+                    child: StatusCard(
+                      statusController: _statusController,
+                      statusScaleAnimation: _statusScaleAnimation,
+                    ),
+                  )),
               const SizedBox(height: 32),
 
               // SOS Button
-              _staggered(1, Center(
-                child: SosButton(
-                  sosScaleAnimation: _sosScaleAnimation,
-                  onTap: _startSosSequence,
-                ),
-              )),
-              _staggered(2, const Center(
-                child: Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text(
-                    'Press for immediate emergency alert',
-                    style: AppTextStyles.bodySmall,
-                  ),
-                ),
-              )),
+              _staggered(
+                  1,
+                  RepaintBoundary(
+                    child: Center(
+                      child: SosButton(
+                        sosScaleAnimation: _sosScaleAnimation,
+                        onTap: _startSosSequence,
+                      ),
+                    ),
+                  )),
+              _staggered(
+                  2,
+                  const Center(
+                    child: Padding(
+                      padding: EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Press for immediate emergency alert',
+                        style: AppTextStyles.bodySmall,
+                      ),
+                    ),
+                  )),
               const SizedBox(height: 32),
 
               // Guardians Section
@@ -939,7 +985,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 _emptyState(
                   icon: Icons.people_outline_rounded,
                   title: 'No trusted contacts configured',
-                  subtitle: 'Add people who should be notified during an emergency.',
+                  subtitle:
+                      'Add people who should be notified during an emergency.',
                 )
               else
                 ...guardians.map((g) => _buildGuardianTile(g)),
@@ -1049,107 +1096,105 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _buildLiveLocationSection() {
-    final lat = _currentLocation?.latitude ?? 33.6844;
-    final lng = _currentLocation?.longitude ?? 73.0479;
-
-    return _glassCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return ValueListenableBuilder<_LocationViewState>(
+      valueListenable: _locationView,
+      builder: (context, locationView, child) {
+        final lat = locationView.location?.latitude ?? 33.6844;
+        final lng = locationView.location?.longitude ?? 73.0479;
+        return _glassCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _glowingIcon(Icons.location_on_rounded, color: AppColors.info),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(_locationAddress,
-                        style: AppTextStyles.bodyMedium
-                            .copyWith(color: AppColors.textPrimary)),
-                    const Text('Live tracking active',
-                        style: AppTextStyles.bodySmall),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          RepaintBoundary(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
-              child: Container(
-                height: 150,
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.white.withAlpha(10)),
-                  borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
-                ),
-                child: GoogleMap(
-                  initialCameraPosition: CameraPosition(
-                    target: LatLng(lat, lng),
-                    zoom: 15,
-                  ),
-                  style: _darkMapStyle,
-                  onMapCreated: (controller) {
-                    _mapController = controller;
-                  },
-                  markers: {
-                    Marker(
-                      markerId: const MarkerId('me'),
-                      position: LatLng(lat, lng),
-                      icon: BitmapDescriptor.defaultMarkerWithHue(
-                          BitmapDescriptor.hueAzure),
+              Row(
+                children: [
+                  _glowingIcon(Icons.location_on_rounded,
+                      color: AppColors.info),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(locationView.address,
+                            style: AppTextStyles.bodyMedium
+                                .copyWith(color: AppColors.textPrimary)),
+                        const Text('Live tracking active',
+                            style: AppTextStyles.bodySmall),
+                      ],
                     ),
-                  },
-                  myLocationEnabled: false,
-                  zoomControlsEnabled: false,
-                  mapToolbarEnabled: false,
-                  compassEnabled: false,
-                  scrollGesturesEnabled: false,
-                  rotateGesturesEnabled: false,
-                  tiltGesturesEnabled: false,
-                  zoomGesturesEnabled: false,
-                  liteModeEnabled: false,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              RepaintBoundary(
+                child: ClipRRect(
+                  borderRadius:
+                      BorderRadius.circular(AppConstants.radiusMedium),
+                  child: Container(
+                    height: 150,
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.white.withAlpha(10)),
+                      borderRadius:
+                          BorderRadius.circular(AppConstants.radiusMedium),
+                    ),
+                    child: GoogleMap(
+                      initialCameraPosition: CameraPosition(
+                        target: LatLng(lat, lng),
+                        zoom: 15,
+                      ),
+                      style: _darkMapStyle,
+                      onMapCreated: (controller) {
+                        _mapController = controller;
+                      },
+                      markers: {
+                        Marker(
+                          markerId: const MarkerId('me'),
+                          position: LatLng(lat, lng),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                              BitmapDescriptor.hueAzure),
+                        ),
+                      },
+                      myLocationEnabled: false,
+                      zoomControlsEnabled: false,
+                      mapToolbarEnabled: false,
+                      compassEnabled: false,
+                      scrollGesturesEnabled: false,
+                      rotateGesturesEnabled: false,
+                      tiltGesturesEnabled: false,
+                      zoomGesturesEnabled: false,
+                      liteModeEnabled: false,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              _glassPill(
-                label: 'Refresh',
-                icon: Icons.refresh_rounded,
-                color: AppColors.success,
-                onTap: () async {
-                  final locationService = LocationService();
-                  final loc = await locationService.getCurrentLocation();
-                  if (loc != null && mounted) {
-                    setState(() {
-                      _currentLocation = loc;
-                      _locationAddress =
-                          '${loc.latitude?.toStringAsFixed(4)}, ${loc.longitude?.toStringAsFixed(4)}';
-                    });
-                    _mapController?.animateCamera(
-                      CameraUpdate.newLatLng(
-                        LatLng(loc.latitude ?? 0, loc.longitude ?? 0),
-                      ),
-                    );
-                  }
-                },
-              ),
-              const SizedBox(width: 12),
-              _glassPill(
-                label: 'Share via WhatsApp',
-                icon: Icons.share_rounded,
-                color: const Color(0xFF25D366),
-                onTap: _shareLocationViaWhatsApp,
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  _glassPill(
+                    label: 'Refresh',
+                    icon: Icons.refresh_rounded,
+                    color: AppColors.success,
+                    onTap: () async {
+                      final locationService = LocationService();
+                      final loc = await locationService.getCurrentLocation();
+                      if (loc != null && mounted) {
+                        _publishLocation(loc, moveCamera: true);
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 12),
+                  _glassPill(
+                    label: 'Share via WhatsApp',
+                    icon: Icons.share_rounded,
+                    color: const Color(0xFF25D366),
+                    onTap: _shareLocationViaWhatsApp,
+                  ),
+                ],
               ),
             ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -1181,7 +1226,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     label: 'Pair',
                     icon: Icons.bluetooth_searching_rounded,
                     color: AppColors.info,
-                    onTap: () => _showDeviceDialog(),
+                    onTap: _openBleScanSheet,
                   ),
                 ],
               ),
@@ -1198,6 +1243,90 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ),
         );
       },
+    );
+  }
+
+  Future<void> _openBleScanSheet() async {
+    final ble = BleService.instance;
+    await ble.startScan(force: true);
+    if (!mounted) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+            decoration: BoxDecoration(
+              color: const Color(0xEE202A3A),
+              border: Border.all(color: Colors.white.withAlpha(35)),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(28)),
+            ),
+            child: StreamBuilder<List<ScanResult>>(
+              stream: ble.scanResults,
+              builder: (context, snapshot) {
+                final devices = snapshot.data ?? [];
+                return Column(mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    const Expanded(
+                        child: Text('Nearby Bluetooth devices',
+                            style: AppTextStyles.h3)),
+                    IconButton(
+                        onPressed: () {
+                          ble.stopScan();
+                          Navigator.pop(sheetContext);
+                        },
+                        icon: const Icon(Icons.close)),
+                  ]),
+                  if (devices.isEmpty)
+                    const Padding(
+                        padding: EdgeInsets.all(30),
+                        child: CircularProgressIndicator())
+                  else
+                    ...devices.map((result) => ListTile(
+                          leading:
+                              const Icon(Icons.watch, color: AppColors.info),
+                          title: Text(result.device.platformName),
+                          subtitle: Text('Signal ${result.rssi} dBm'),
+                          trailing: TextButton(
+                            onPressed: () async {
+                              await ble.stopScan();
+                              final connected =
+                                  await ble.connect(result.device);
+                              if (connected) {
+                                final remoteId = result.device.remoteId.str;
+                                final saved = await _dbService.devices.first;
+                                if (!saved.any((device) =>
+                                    device.macAddress == remoteId)) {
+                                  await _dbService.addDevice(DeviceModel(
+                                      id: '',
+                                      name: result.device.platformName,
+                                      type: 'Smart Watch',
+                                      macAddress: remoteId,
+                                      isConnected: true));
+                                }
+                              }
+                              if (sheetContext.mounted)
+                                Navigator.pop(sheetContext);
+                              if (mounted)
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                                    content: Text(connected
+                                        ? 'Paired with ${result.device.platformName}'
+                                        : 'Could not pair with device')));
+                            },
+                            child: const Text('Pair'),
+                          ),
+                        )),
+                ]);
+              },
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -1276,34 +1405,34 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Widget _buildBottomTip() {
     return Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: AppConstants.spacing16, vertical: 14),
-          decoration: BoxDecoration(
-            color: AppColors.success.withAlpha(12),
-            borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
-            border: Border.all(color: AppColors.success.withAlpha(30)),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppConstants.spacing16, vertical: 14),
+      decoration: BoxDecoration(
+        color: AppColors.success.withAlpha(12),
+        borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
+        border: Border.all(color: AppColors.success.withAlpha(30)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: AppColors.success.withAlpha(20),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(Icons.check_circle_rounded,
+                color: AppColors.success.withAlpha(200), size: 18),
           ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: AppColors.success.withAlpha(20),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(Icons.check_circle_rounded,
-                    color: AppColors.success.withAlpha(200), size: 18),
-              ),
-              const SizedBox(width: AppConstants.spacing12),
-              Expanded(
-                child: Text(
-                  'Keep your phone charged and GPS enabled for the most accurate protection.',
-                  style: AppTextStyles.bodySmall
-                      .copyWith(color: AppColors.success, fontSize: 12),
-                ),
-              ),
-            ],
+          const SizedBox(width: AppConstants.spacing12),
+          Expanded(
+            child: Text(
+              'Keep your phone charged and GPS enabled for the most accurate protection.',
+              style: AppTextStyles.bodySmall
+                  .copyWith(color: AppColors.success, fontSize: 12),
+            ),
           ),
+        ],
+      ),
     );
   }
 
@@ -1367,82 +1496,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               child: Text(existing == null ? "Add" : "Save"),
             ),
           ],
-        );
-      },
-    );
-  }
-
-  void _showDeviceDialog({DeviceModel? existing}) {
-    final nameController = TextEditingController(text: existing?.name ?? "");
-    String? selectedType = existing?.type;
-    final List<String> deviceTypes = [
-      "Smart Watch",
-      "Fitness Tracker",
-      "Bluetooth Tag",
-      "Smartphone",
-      "Other"
-    ];
-
-    showDialog(
-      context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setStateDialog) {
-            return AlertDialog(
-              title: Text(existing == null ? "Add Device" : "Edit Device"),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildDialogTextField(
-                        controller: nameController,
-                        label: "Device Name",
-                        icon: Icons.devices),
-                    const SizedBox(height: 15),
-                    DropdownButtonFormField<String>(
-                      // ignore: deprecated_member_use
-                      value: selectedType,
-                      dropdownColor: AppColors.surfaceLight,
-                      style: AppTextStyles.bodyMedium,
-                      decoration: const InputDecoration(
-                        labelText: "Device Type",
-                        prefixIcon: Icon(Icons.category_rounded),
-                      ),
-                      items: deviceTypes
-                          .map((type) =>
-                              DropdownMenuItem(value: type, child: Text(type)))
-                          .toList(),
-                      onChanged: (val) =>
-                          setStateDialog(() => selectedType = val),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => context.pop(),
-                  child: const Text("Cancel"),
-                ),
-                TextButton(
-                  onPressed: () async {
-                    if (nameController.text.isNotEmpty &&
-                        selectedType != null &&
-                        user != null) {
-                      final newDevice = DeviceModel(
-                        id: existing?.id ?? '',
-                        name: nameController.text,
-                        type: selectedType!,
-                        isConnected: true,
-                      );
-                      await _dbService.addDevice(newDevice);
-                      if (context.mounted) context.pop();
-                    }
-                  },
-                  child: Text(existing == null ? "Add" : "Save"),
-                ),
-              ],
-            );
-          },
         );
       },
     );

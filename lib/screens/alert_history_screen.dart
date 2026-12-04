@@ -176,6 +176,7 @@ class AlertHistoryScreen extends StatelessWidget {
           color: AppColors.warning,
           label: 'Fall Detected',
         );
+      case 'noise':
       case 'distress':
         return const _AlertTypeInfo(
           icon: Icons.mic_outlined,

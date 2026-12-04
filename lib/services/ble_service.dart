@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'battery_optimization_service.dart';
 
 /// BLE wearable service for scanning, connecting, and reading sensor data.
@@ -44,6 +45,16 @@ class BleService {
     bool force = false,
   }) async {
     try {
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final statuses = await [
+          Permission.bluetoothScan,
+          Permission.bluetoothConnect,
+        ].request();
+        if (statuses.values.any((status) => !status.isGranted)) {
+          if (kDebugMode) print('BLE: Bluetooth permissions were not granted');
+          return;
+        }
+      }
       if (!force && BatteryOptimizationService.instance.isLowPowerMode) {
         if (kDebugMode) {
           print(

@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +9,7 @@ import 'package:safenetic_app/constants/app_constants.dart';
 import 'package:safenetic_app/constants/app_text_styles.dart';
 import 'package:safenetic_app/models/user_model.dart';
 import 'package:safenetic_app/services/database_service.dart';
+import 'package:safenetic_app/services/guardian_fcm_service.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -77,6 +80,7 @@ class _SignupScreenState extends State<SignupScreen>
           notificationsEnabled: true,
         );
         await DatabaseService(uid: user.uid).updateUserData(profile);
+        unawaited(GuardianFcmService.instance.registerDeviceToken());
       }
 
       if (!mounted) return;

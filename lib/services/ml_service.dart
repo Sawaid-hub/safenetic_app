@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
@@ -27,6 +28,10 @@ class MLService {
   // TFLite interpreters
   Interpreter? _motionInterpreter;
   Interpreter? _noiseInterpreter;
+  IsolateInterpreter? _motionIsolateInterpreter;
+  IsolateInterpreter? _noiseIsolateInterpreter;
+  bool _motionInferenceInFlight = false;
+  bool _noiseInferenceInFlight = false;
 
   // Motion detection parameters
   static const int motionWindowSize = 128;
@@ -67,14 +72,26 @@ class MLService {
       _motionInterpreter = await Interpreter.fromAsset(
         'models/motion_detection.tflite',
       );
+      _motionIsolateInterpreter = await IsolateInterpreter.create(
+        address: _motionInterpreter!.address,
+        debugName: 'SafeNeticMotionInference',
+      );
       if (kDebugMode) print('✅ Motion detection model loaded');
 
       try {
         _noiseInterpreter = await Interpreter.fromAsset(
           'models/noise_detection.tflite',
         );
+        _noiseIsolateInterpreter = await IsolateInterpreter.create(
+          address: _noiseInterpreter!.address,
+          debugName: 'SafeNeticNoiseInference',
+        );
         if (kDebugMode) print('✅ Noise detection model loaded');
       } catch (e) {
+        await _noiseIsolateInterpreter?.close();
+        _noiseIsolateInterpreter = null;
+        _noiseInterpreter?.close();
+        _noiseInterpreter = null;
         if (kDebugMode) print('⚠️  Noise model load failed (non-critical): $e');
       }
 
@@ -153,9 +170,9 @@ class MLService {
     if (noiseEnabled && _audioService.isInitialized) {
       // Wire TFLite callback (only fires if model is loaded)
       _audioService.startListening(
-        onFeatures: (spectrogramImage) {
+        onFeatures: (spectrogramData) {
           if (_noiseInterpreter != null) {
-            _runTFLiteNoiseDetection(spectrogramImage, onNoise);
+            _runTFLiteNoiseDetection(spectrogramData, onNoise);
           }
         },
       );
@@ -243,26 +260,27 @@ class MLService {
   }
 
   /// Run real TFLite motion detection inference
-  void _runTFLiteMotionDetection() {
+  Future<void> _runTFLiteMotionDetection() async {
+    final isolateInterpreter = _motionIsolateInterpreter;
+    if (_motionInferenceInFlight || isolateInterpreter == null) return;
+    _motionInferenceInFlight = true;
     try {
       // Take the most recent window from the buffer
       final start = _sensorBuffer.length - motionWindowSize;
-      final input = List.generate(
-        1,
-        (_) => List.generate(
-          motionWindowSize,
-          (t) => List.generate(
-            motionFeatures,
-            (f) => _sensorBuffer[start + t][f],
-          ),
-        ),
-      );
+      final input = Float32List(motionWindowSize * motionFeatures);
+      for (var t = 0; t < motionWindowSize; t++) {
+        for (var f = 0; f < motionFeatures; f++) {
+          input[t * motionFeatures + f] = _sensorBuffer[start + t][f];
+        }
+      }
 
       // Output tensor: shape [1, 1] (sigmoid)
       final output = List.generate(1, (_) => List.filled(1, 0.0));
 
       // Run inference
-      _motionInterpreter!.run(input, output);
+      await isolateInterpreter.run(input.buffer, output);
+
+      if (!_isMonitoring) return;
 
       final score = output[0][0];
       final isAnomaly = score > 0.85;
@@ -271,23 +289,31 @@ class MLService {
     } catch (e) {
       if (kDebugMode) print('TFLite motion inference error: $e');
       _runPlaceholderMotionDetection();
+    } finally {
+      _motionInferenceInFlight = false;
     }
   }
 
   /// Run TFLite noise detection on mel-spectrogram image from AudioService.
   /// Input shape: [1, 256, 256, 3] (MobileNetV2 expects RGB).
-  void _runTFLiteNoiseDetection(
-    List<List<List<double>>> spectrogramImage,
+  Future<void> _runTFLiteNoiseDetection(
+    ByteBuffer spectrogramData,
     Function(bool isDistress, double confidence)? onNoise,
-  ) {
-    if (!_isMonitoring || _noiseInterpreter == null) return;
+  ) async {
+    final isolateInterpreter = _noiseIsolateInterpreter;
+    if (!_isMonitoring ||
+        isolateInterpreter == null ||
+        _noiseInferenceInFlight) {
+      return;
+    }
+    _noiseInferenceInFlight = true;
 
     try {
-      // spectrogramImage is already [256, 256, 3], wrap in batch → [1, 256, 256, 3]
-      final input = [spectrogramImage];
-
       final output = List.generate(1, (_) => List.filled(1, 0.0));
-      _noiseInterpreter!.run(input, output);
+      // The Float32 byte buffer already matches the fixed model input shape.
+      await isolateInterpreter.run(spectrogramData, output);
+
+      if (!_isMonitoring) return;
 
       final score = output[0][0];
       // Higher threshold to reduce false positives
@@ -306,6 +332,8 @@ class MLService {
       onNoise?.call(isDistress, score);
     } catch (e) {
       if (kDebugMode) print('TFLite noise inference error: $e');
+    } finally {
+      _noiseInferenceInFlight = false;
     }
   }
 
@@ -342,9 +370,13 @@ class MLService {
   double get currentMagnitude => _calculateAccelerationMagnitude();
 
   /// Dispose of resources
-  void dispose() {
+  Future<void> dispose() async {
     stopMonitoring();
-    _audioService.dispose();
+    await _audioService.dispose();
+    await _motionIsolateInterpreter?.close();
+    await _noiseIsolateInterpreter?.close();
+    _motionIsolateInterpreter = null;
+    _noiseIsolateInterpreter = null;
     _motionInterpreter?.close();
     _noiseInterpreter?.close();
     _motionInterpreter = null;

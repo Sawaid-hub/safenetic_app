@@ -38,6 +38,11 @@ subprojects {
                 if (android.compileSdkVersion == null || (android.compileSdkVersion?.replace("android-", "")?.toIntOrNull() ?: 0) < 35) {
                     android.compileSdkVersion(35)
                 }
+                // Java target for every plugin
+                android.compileOptions {
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
             }
         }
     }
@@ -52,11 +57,11 @@ tasks.register<Delete>("clean") {
 }
 
 subprojects {
-    if (name == "tflite_flutter") {
-        tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-            compilerOptions.jvmTarget.set(
-                org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
-            )
-        }
+    // Java targets are set to 17 above for all Android plugins, so keep their
+    // Kotlin compile tasks on the same JVM target as well.
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        compilerOptions.jvmTarget.set(
+            org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+        )
     }
 }

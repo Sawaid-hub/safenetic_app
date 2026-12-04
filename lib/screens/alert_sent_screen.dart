@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:location/location.dart';
 import 'package:safenetic_app/services/location_helper.dart';
 import 'package:safenetic_app/services/notification_service.dart';
+import 'package:safenetic_app/services/sos_event_service.dart';
 import 'package:safenetic_app/models/guardian_model.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../constants/app_colors.dart';
@@ -48,6 +49,7 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
   final Map<String, String> _guardianStatuses = {}; // name → status
   bool _isSendingNotifications = false;
   String _deliverySummary = 'Preparing emergency channels...';
+  String? _activeSosId;
 
   @override
   void initState() {
@@ -117,6 +119,9 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
       setState(() {
         _isSendingNotifications = false;
         _deliverySummary = result.deliverySummary;
+        if (result.pushDelivery.sosId.isNotEmpty) {
+          _activeSosId = result.pushDelivery.sosId;
+        }
         result.smsStatuses.forEach((name, status) {
           switch (status) {
             case 'sent':
@@ -622,6 +627,10 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
                       height: 56,
                       child: ElevatedButton(
                         onPressed: () {
+                          final sosId = _activeSosId;
+                          if (sosId != null && sosId.isNotEmpty) {
+                            unawaited(SosEventService.instance.resolveSos(sosId));
+                          }
                           Navigator.of(context)
                               .popUntil((route) => route.isFirst);
                         },

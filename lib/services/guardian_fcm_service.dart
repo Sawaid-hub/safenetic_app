@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -205,6 +207,32 @@ class GuardianFcmService {
   // Full-Screen Emergency Alert (Earthquake-style)
   // ───────────────────────────────────────────────
 
+  /// Decodes a local notification payload into incoming-alert fields.
+  @visibleForTesting
+  static Map<String, dynamic> decodeNotificationPayload(String? rawPayload) {
+    if (rawPayload == null || rawPayload.isEmpty) {
+      return const <String, dynamic>{};
+    }
+    try {
+      final decoded = jsonDecode(rawPayload);
+      if (decoded is Map) {
+        return decoded.map(
+          (key, value) => MapEntry(key.toString(), value),
+        );
+      }
+    } on FormatException {
+      // Fall back to legacy payloads that only stored the raw SOS ID.
+    }
+    return <String, dynamic>{'sosId': rawPayload};
+  }
+
+  /// Handles taps on locally displayed emergency notifications.
+  void handleNotificationTap(String? rawPayload) {
+    final data = decodeNotificationPayload(rawPayload);
+    if (data.isEmpty) return;
+    _launchFullScreenAlert(data);
+  }
+
   /// Pushes the full-screen emergency alert screen over everything.
   void _launchFullScreenAlert(Map<String, dynamic> data) {
     final navigator = navigatorKey.currentState;
@@ -213,17 +241,21 @@ class GuardianFcmService {
       return;
     }
 
+    final userName = data['userName']?.toString();
+    final alertType = data['alertType']?.toString();
     navigator.push(
       PageRouteBuilder(
         opaque: true,
         pageBuilder: (context, animation, secondaryAnimation) {
           return SosIncomingAlertScreen(
-            userName: data['userName'] ?? 'Someone',
-            alertType: data['alertType'] ?? 'manual',
-            sosId: data['sosId'],
-            userId: data['userId'],
-            latitude: data['latitude'],
-            longitude: data['longitude'],
+            userName:
+                userName != null && userName.isNotEmpty ? userName : 'Someone',
+            alertType:
+                alertType != null && alertType.isNotEmpty ? alertType : 'manual',
+            sosId: data['sosId']?.toString(),
+            userId: data['userId']?.toString(),
+            latitude: data['latitude']?.toString(),
+            longitude: data['longitude']?.toString(),
           );
         },
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
@@ -287,7 +319,7 @@ class GuardianFcmService {
       title: title,
       body: body,
       notificationDetails: notificationDetails,
-      payload: payload?['sosId'] ?? '',
+      payload: jsonEncode(payload ?? const <String, dynamic>{}),
     );
   }
 }

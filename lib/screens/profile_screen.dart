@@ -7,6 +7,12 @@ import 'package:safenetic_app/models/user_model.dart';
 import 'package:safenetic_app/models/guardian_model.dart';
 import 'package:safenetic_app/models/device_model.dart';
 import 'package:flutter_contacts/flutter_contacts.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:image_picker/image_picker.dart';
+import 'dart:io';
+import 'dart:ui';
+import 'package:path_provider/path_provider.dart';
+import 'package:safenetic_app/services/ble_service.dart';
 import 'package:safenetic_app/constants/app_routes.dart';
 import 'package:safenetic_app/constants/app_colors.dart';
 import 'package:safenetic_app/constants/app_constants.dart';
@@ -35,6 +41,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int _guardianCount = 0;
   int _deviceCount = 0;
   bool _accountExpanded = false;
+  String? _pickedProfileImage;
+
+  ImageProvider? get _profileImage {
+    final path = _pickedProfileImage ?? _userData?.profileImageUrl;
+    if (path == null || path.isEmpty) return null;
+    if (path.startsWith('http')) return NetworkImage(path);
+    return FileImage(File(path));
+  }
+
+  Future<void> _pickProfileImage() async {
+    final picker = ImagePicker();
+    final image = await picker.pickImage(
+        source: ImageSource.gallery, imageQuality: 85, maxWidth: 1200);
+    if (image == null) return;
+    final directory = await getApplicationSupportDirectory();
+    final saved = await File(image.path).copy(
+      '${directory.path}/profile_${FirebaseAuth.instance.currentUser!.uid}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+    );
+    if (mounted) setState(() => _pickedProfileImage = saved.path);
+  }
 
   @override
   void initState() {
@@ -155,7 +181,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surfaceLight,
+      backgroundColor: const Color(0xEE202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppConstants.radiusXLarge)),
@@ -172,6 +198,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Center(
+                  child: Column(children: [
+                GestureDetector(
+                  onTap: _pickProfileImage,
+                  child: CircleAvatar(
+                      radius: 42,
+                      backgroundImage: _profileImage,
+                      backgroundColor: AppColors.surfaceElevated,
+                      child: _profileImage == null
+                          ? const Icon(Icons.add_a_photo_outlined, size: 28)
+                          : null),
+                ),
+                const SizedBox(height: 8),
+                TextButton.icon(
+                    onPressed: _pickProfileImage,
+                    icon: const Icon(Icons.photo_library_outlined),
+                    label: const Text('Choose profile picture')),
+              ])),
+              const SizedBox(height: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -224,6 +269,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         allergies: allergiesCtrl.text.trim().isEmpty
                             ? null
                             : allergiesCtrl.text.trim(),
+                        profileImageUrl:
+                            _pickedProfileImage ?? _userData!.profileImageUrl,
                       ));
                     }
                     if (ctx.mounted) Navigator.pop(ctx);
@@ -323,7 +370,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: AppColors.surfaceLight,
+      backgroundColor: const Color(0xEE202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppConstants.radiusXLarge)),
@@ -410,9 +457,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 16),
               TextButton.icon(
                 onPressed: () async {
-                  final status = await FlutterContacts.permissions.request(PermissionType.read);
+                  final status = await FlutterContacts.permissions
+                      .request(PermissionType.read);
                   if (status == PermissionStatus.granted) {
-                    final contact = await FlutterContacts.native.showPicker(properties: {ContactProperty.phone});
+                    final contact = await FlutterContacts.native
+                        .showPicker(properties: {ContactProperty.phone});
                     if (contact != null) {
                       nameCtrl.text = contact.displayName ?? '';
                       if (contact.phones.isNotEmpty) {
@@ -422,7 +471,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   }
                 },
                 icon: const Icon(Icons.contacts, color: Color(0xFF4CAF50)),
-                label: const Text('Pick from Contacts', style: TextStyle(color: Color(0xFF4CAF50))),
+                label: const Text('Pick from Contacts',
+                    style: TextStyle(color: Color(0xFF4CAF50))),
               ),
             ],
           ),
@@ -459,7 +509,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF2C2C2C),
+      backgroundColor: const Color(0xEE202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -484,7 +534,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     IconButton(
                       onPressed: () {
                         Navigator.pop(ctx);
-                        _showAddDeviceDialog();
+                        _openBleScanSheet();
                       },
                       icon: const Icon(Icons.add_circle_outline,
                           color: Color(0xFFFF9800)),
@@ -536,71 +586,82 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  void _showAddDeviceDialog() {
-    final nameCtrl = TextEditingController();
-    String selectedType = 'Smart Watch';
-    final types = [
-      'Smart Watch',
-      'Fitness Tracker',
-      'Bluetooth Tag',
-      'Smartphone',
-      'Other'
-    ];
-
-    showDialog(
+  Future<void> _openBleScanSheet() async {
+    final ble = BleService.instance;
+    await ble.startScan(force: true);
+    if (!mounted) return;
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: const Color(0xFF2C2C2C),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          title:
-              const Text('Add Device', style: TextStyle(color: Colors.white)),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildDialogField(
-                    nameCtrl, 'Device Name', Icons.devices_rounded),
-                const SizedBox(height: AppConstants.spacing12),
-                DropdownButtonFormField<String>(
-                  initialValue: selectedType,
-                  dropdownColor: AppColors.surfaceLight,
-                  style: AppTextStyles.bodyMedium,
-                  decoration: const InputDecoration(
-                    labelText: 'Device Type',
-                    prefixIcon:
-                        Icon(Icons.category_rounded, color: AppColors.textHint),
-                  ),
-                  items: types
-                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                      .toList(),
-                  onChanged: (val) =>
-                      setDialogState(() => selectedType = val ?? selectedType),
-                ),
-              ],
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+                color: const Color(0xEE202A3A),
+                border: Border.all(color: Colors.white24),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(28))),
+            child: StreamBuilder<List<ScanResult>>(
+              stream: ble.scanResults,
+              builder: (context, snapshot) {
+                final results = snapshot.data ?? [];
+                return Column(mainAxisSize: MainAxisSize.min, children: [
+                  Row(children: [
+                    const Expanded(
+                        child: Text('Nearby Bluetooth devices',
+                            style: AppTextStyles.h3)),
+                    IconButton(
+                        onPressed: () {
+                          ble.stopScan();
+                          Navigator.pop(ctx);
+                        },
+                        icon: const Icon(Icons.close))
+                  ]),
+                  if (results.isEmpty)
+                    const Padding(
+                        padding: EdgeInsets.all(28),
+                        child: CircularProgressIndicator())
+                  else
+                    ...results.map((r) => ListTile(
+                          leading: const Icon(Icons.bluetooth_searching,
+                              color: AppColors.info),
+                          title: Text(r.device.platformName),
+                          subtitle: Text('Signal ${r.rssi} dBm'),
+                          trailing: TextButton(
+                              onPressed: () async {
+                                await ble.stopScan();
+                                final paired = await ble.connect(r.device);
+                                if (paired && _dbService != null) {
+                                  final remoteId = r.device.remoteId.str;
+                                  final saved = await _dbService!.devices.first;
+                                  if (!saved.any((device) =>
+                                      device.macAddress == remoteId)) {
+                                    await _dbService!.addDevice(DeviceModel(
+                                        id: '',
+                                        name: r.device.platformName,
+                                        type: 'Smart Watch',
+                                        macAddress: remoteId,
+                                        isConnected: true));
+                                  }
+                                }
+                                if (ctx.mounted) Navigator.pop(ctx);
+                                if (mounted)
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                          content: Text(paired
+                                              ? 'Paired with ${r.device.platformName}'
+                                              : 'Could not pair with device')));
+                              },
+                              child: const Text('Pair')),
+                        )),
+                ]);
+              },
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            TextButton(
-              onPressed: () async {
-                if (nameCtrl.text.isNotEmpty && _dbService != null) {
-                  await _dbService!.addDevice(DeviceModel(
-                    id: '',
-                    name: nameCtrl.text.trim(),
-                    type: selectedType,
-                    isConnected: true,
-                  ));
-                  if (ctx.mounted) Navigator.pop(ctx);
-                }
-              },
-              child: const Text('Add'),
-            ),
-          ],
         ),
       ),
     );
@@ -900,15 +961,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               CircleAvatar(
                 radius: 28,
+                backgroundImage: _profileImage,
                 backgroundColor: const Color(0xFF3D3D3D),
-                child: Text(
-                  _getInitials(),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 20,
-                  ),
-                ),
+                child: _profileImage == null
+                    ? Text(
+                        _getInitials(),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 20,
+                        ),
+                      )
+                    : null,
               ),
               const SizedBox(width: 14),
               Expanded(

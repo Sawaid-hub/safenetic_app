@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -7,6 +9,7 @@ import 'package:safenetic_app/constants/app_colors.dart';
 import 'package:safenetic_app/constants/app_constants.dart';
 import 'package:safenetic_app/constants/app_text_styles.dart';
 import 'package:safenetic_app/constants/app_routes.dart';
+import 'package:safenetic_app/services/guardian_fcm_service.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -64,6 +67,7 @@ class _LoginScreenState extends State<LoginScreen>
         email: _emailController.text.trim(),
         password: _passwordController.text.trim(),
       );
+      unawaited(GuardianFcmService.instance.registerDeviceToken());
       await _storage.delete(key: 'user_password');
       if (_rememberMe) {
         await _storage.write(

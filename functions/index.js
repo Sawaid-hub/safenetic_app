@@ -292,6 +292,7 @@ exports.sendSosAlert = functions.firestore
           triggerText = '⚠️ FALL DETECTED';
           break;
         case 'noise':
+        case 'distress':
           triggerText = '🔊 DISTRESS NOISE DETECTED';
           break;
         case 'motion':

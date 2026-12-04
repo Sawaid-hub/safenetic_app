@@ -1,5 +1,12 @@
 import java.util.Properties
 
+android {
+    namespace = "com.example.SafeNetic"
+    defaultConfig {
+        applicationId = "com.example.SafeNetic"
+    }
+}
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -42,7 +49,7 @@ dependencies {
     implementation("com.google.firebase:firebase-perf")
 }
 
-android {
+extensions.configure<com.android.build.api.dsl.ApplicationExtension>("android") {
     namespace = "com.safenetic"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -62,10 +69,6 @@ android {
                 keyPassword = releaseSigningProperties.getProperty("keyPassword")
             }
         }
-    }
-
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
     }
 
     defaultConfig {
@@ -102,4 +105,10 @@ android {
 
 flutter {
     source = "../.."
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
 }

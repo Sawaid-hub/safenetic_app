@@ -19,8 +19,13 @@ pluginManagement {
 
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
+<<<<<<< HEAD
     id("com.android.application") version "9.1.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.10" apply false
+=======
+    id("com.android.application") version "9.3.2" apply false
+    id("org.jetbrains.kotlin.android") version "2.4.20" apply false
+>>>>>>> 6241394 (feat: initialize SafeNetic Flutter application structure and backend services)
 }
 
 include(":app")

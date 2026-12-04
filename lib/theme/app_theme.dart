@@ -160,7 +160,9 @@ class AppTheme {
 
       // ── Dialog ──
       dialogTheme: DialogThemeData(
-        backgroundColor: AppColors.surfaceLight,
+        backgroundColor: const Color(0xEE202A3A),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(20),
         ),
@@ -168,6 +170,26 @@ class AppTheme {
           fontSize: 20,
           fontWeight: FontWeight.w600,
           color: AppColors.textPrimary,
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: Color(0xEE202A3A),
+        modalBackgroundColor: Color(0xEE202A3A),
+        surfaceTintColor: Colors.transparent,
+        showDragHandle: true,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: const Color(0xEE202A3A),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: Colors.white24),
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      dropdownMenuTheme: const DropdownMenuThemeData(
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(Color(0xEE202A3A)),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
         ),
       ),
 
@@ -233,6 +255,35 @@ class AppTheme {
           side: const BorderSide(color: Color(0xFFE8E8E8), width: 0.5),
         ),
         margin: const EdgeInsets.symmetric(vertical: 6),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: const Color(0xF2FFFFFF),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: Color(0x66FFFFFF)),
+        ),
+      ),
+      bottomSheetTheme: const BottomSheetThemeData(
+        backgroundColor: Color(0xF2FFFFFF),
+        modalBackgroundColor: Color(0xF2FFFFFF),
+        surfaceTintColor: Colors.transparent,
+        showDragHandle: true,
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: const Color(0xF2FFFFFF),
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          side: const BorderSide(color: Color(0x66FFFFFF)),
+          borderRadius: BorderRadius.circular(16),
+        ),
+      ),
+      dropdownMenuTheme: const DropdownMenuThemeData(
+        menuStyle: MenuStyle(
+          backgroundColor: WidgetStatePropertyAll(Color(0xF2FFFFFF)),
+          surfaceTintColor: WidgetStatePropertyAll(Colors.transparent),
+        ),
       ),
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
