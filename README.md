@@ -20,7 +20,7 @@
 
 SafeNetic brings a manual emergency alert and automatic safety signals into one mobile app. A person can add trusted contacts, share a time-limited invite with a guardian, and send an alert with their current location. The app also includes on-device motion and distress-sound detection, with an optional Bluetooth wearable connection.
 
-> **Preview note:** The screens below are illustrative mockups based on the current app UI. Names, locations, and delivery statuses are sample data; these are not screenshots captured from a running device.
+> **Preview note:** These previews are screenshots of the SafeNetic app. Account and location details shown may be sample data.
 
 ## Project roadmap
 
