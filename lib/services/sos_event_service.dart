@@ -67,8 +67,7 @@ class SosEventService {
   static final SosEventService instance = SosEventService._();
 
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  static const _backendUrl =
-      '${ConfigService.apiBaseUrl}/api/sos/trigger';
+  static const _backendUrl = '${ConfigService.apiBaseUrl}/api/sos/trigger';
   static const _primaryWait = Duration(seconds: 15);
   static const _terminalStatuses = {
     'delivered',
@@ -150,11 +149,7 @@ class SosEventService {
 
       if (effectiveResult.status == 'failed' &&
           latestDelivery['fallbackEligible'] == true) {
-<<<<<<< HEAD
         return await _callFallback(docRef: docRef);
-=======
-        return _callFallback(docRef: docRef);
->>>>>>> a4fb99a (feat: initialize SafeNetic Flutter app with Firebase, backend services, and tests)
       }
 
       return effectiveResult;
