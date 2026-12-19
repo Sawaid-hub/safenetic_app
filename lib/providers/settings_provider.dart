@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safenetic_app/models/monitoring_policy.dart';
 
 class SettingsProvider with ChangeNotifier {
   // Emergency Settings
@@ -23,6 +24,11 @@ class SettingsProvider with ChangeNotifier {
 
   // Detection Settings
   bool _noiseDetectionEnabled = true;
+  bool _fallDetectionEnabled = true;
+  bool _backgroundMonitoringEnabled = false;
+  bool _backgroundBatterySaver = true;
+  SafetyMode _safetyMode = SafetyMode.balanced;
+  late final Future<void> ready;
 
   // General Settings
   String _language = 'en';
@@ -30,7 +36,7 @@ class SettingsProvider with ChangeNotifier {
   bool _crashReporting = true;
 
   SettingsProvider() {
-    _loadSettings();
+    ready = _loadSettings();
   }
 
   // Getters
@@ -51,6 +57,10 @@ class SettingsProvider with ChangeNotifier {
   bool get shareLocationWithContacts => _shareLocationWithContacts;
 
   bool get noiseDetectionEnabled => _noiseDetectionEnabled;
+  bool get fallDetectionEnabled => _fallDetectionEnabled;
+  bool get backgroundMonitoringEnabled => _backgroundMonitoringEnabled;
+  bool get backgroundBatterySaver => _backgroundBatterySaver;
+  SafetyMode get safetyMode => _safetyMode;
 
   String get language => _language;
   bool get analyticsEnabled => _analyticsEnabled;
@@ -79,6 +89,11 @@ class SettingsProvider with ChangeNotifier {
         prefs.getBool('share_location_contacts') ?? true;
 
     _noiseDetectionEnabled = prefs.getBool('noise_detection_enabled') ?? true;
+    _fallDetectionEnabled = prefs.getBool('ai_fall_detection_enabled') ?? true;
+    _backgroundMonitoringEnabled =
+        prefs.getBool('background_monitoring_enabled') ?? false;
+    _backgroundBatterySaver = prefs.getBool('background_battery_saver') ?? true;
+    _safetyMode = SafetyModeDetails.fromStorage(prefs.getString('safety_mode'));
 
     _language = prefs.getString('language') ?? 'en';
     _analyticsEnabled = prefs.getBool('analytics_enabled') ?? true;
@@ -139,6 +154,16 @@ class SettingsProvider with ChangeNotifier {
       () => _shareLocationWithContacts = value);
 
   // Detection
+  Future<void> setBackgroundMonitoringEnabled(bool value) => _saveSetting(
+      'background_monitoring_enabled',
+      value,
+      () => _backgroundMonitoringEnabled = value);
+  Future<void> setBackgroundBatterySaver(bool value) => _saveSetting(
+      'background_battery_saver', value, () => _backgroundBatterySaver = value);
+  Future<void> setSafetyMode(SafetyMode mode) =>
+      _saveSetting('safety_mode', mode.name, () => _safetyMode = mode);
+  Future<void> setFallDetectionEnabled(bool value) => _saveSetting(
+      'ai_fall_detection_enabled', value, () => _fallDetectionEnabled = value);
   Future<void> setNoiseDetectionEnabled(bool value) => _saveSetting(
       'noise_detection_enabled', value, () => _noiseDetectionEnabled = value);
 

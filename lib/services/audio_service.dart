@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_sound/flutter_sound.dart';
 import 'package:fftea/fftea.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:safenetic_app/models/monitoring_policy.dart';
 
 /// Service to capture microphone audio and extract mel-spectrogram images
 /// compatible with the MobileNetV2-based noise_detection.tflite model.
@@ -51,18 +52,26 @@ class AudioService {
   static const Duration _distressCooldown = Duration(seconds: 10);
 
   // Precomputed Hamming window (nFft-length)
-  late final Float64List _hammingWindow;
+  late Float64List _hammingWindow;
 
   // FFT instance
-  late final FFT _fft;
+  late FFT _fft;
 
   // Precomputed mel filterbank matrix [nMels × nBins]
-  late final List<List<double>> _melFilterbank;
-  late final List<int> _melFilterStarts;
-  late final List<int> _melFilterEnds;
+  late List<List<double>> _melFilterbank;
+  late List<int> _melFilterStarts;
+  late List<int> _melFilterEnds;
 
   // Callback for when spectrogram image is ready (TFLite path)
   Function(ByteBuffer spectrogramData)? _onFeaturesReady;
+  bool Function()? _shouldExtractFeatures;
+  MonitoringPolicy _policy = const MonitoringPolicy();
+  int _windowStartSample = 0;
+  int? _lastFeatureStartSample;
+  int? _cachedFrameStartSample;
+  List<List<double>> _cachedLogMelFrames = [];
+
+  void updatePolicy(MonitoringPolicy policy) => _policy = policy;
 
   // ── Amplitude / Waveform stream ──────────────────────────────────────────
   /// Broadcasts RMS amplitude in dB [-60, 0] range per audio chunk.
@@ -86,10 +95,12 @@ class AudioService {
   // =========================================================================
 
   /// Initialize recorder, precompute Hamming window, FFT, and mel filterbank.
-  Future<void> initialize() async {
+  Future<void> initialize({bool allowPermissionPrompt = true}) async {
     if (_isInitialized) return;
 
-    final hasPermission = await requestPermission();
+    final hasPermission = allowPermissionPrompt
+        ? await requestPermission()
+        : await Permission.microphone.isGranted;
     if (!hasPermission) {
       if (kDebugMode) print('⚠️ Microphone permission denied during init');
       return;
@@ -205,11 +216,13 @@ class AudioService {
   /// Start listening and call [onFeatures] with extracted spectrogram images
   /// of shape [256, 256, 3].
   Future<void> startListening({
-    required Function(ByteBuffer spectrogramData) onFeatures,
+    Function(ByteBuffer spectrogramData)? onFeatures,
+    bool Function()? shouldExtractFeatures,
+    bool allowPermissionPrompt = true,
   }) async {
     if (!_isInitialized) {
       // Attempt to initialize if not done yet
-      await initialize();
+      await initialize(allowPermissionPrompt: allowPermissionPrompt);
       if (!_isInitialized) {
         throw StateError(
             'AudioService failed to initialize. Check permissions.');
@@ -218,7 +231,12 @@ class AudioService {
     if (_isListening) return;
 
     _onFeaturesReady = onFeatures;
+    _shouldExtractFeatures = shouldExtractFeatures;
     _audioBuffer.clear();
+    _windowStartSample = 0;
+    _lastFeatureStartSample = null;
+    _cachedFrameStartSample = null;
+    _cachedLogMelFrames = [];
     _consecutiveLoudChunks = 0;
     _isListening = true;
 
@@ -232,12 +250,17 @@ class AudioService {
     });
 
     // Start recording PCM16 to stream
-    await _recorder!.startRecorder(
-      toStream: _streamController!.sink,
-      codec: Codec.pcm16,
-      sampleRate: sampleRate,
-      numChannels: 1,
-    );
+    try {
+      await _recorder!.startRecorder(
+        toStream: _streamController!.sink,
+        codec: Codec.pcm16,
+        sampleRate: sampleRate,
+        numChannels: 1,
+      );
+    } catch (_) {
+      await stopListening();
+      rethrow;
+    }
 
     if (kDebugMode) {
       print('🎙 Audio listening started (spectrogram mode)');
@@ -250,21 +273,24 @@ class AudioService {
 
   /// Process incoming PCM16 byte chunks
   void _processPCMChunk(Uint8List data) {
+    if (!_isListening) return;
     // Convert PCM16 bytes (little-endian) to normalized doubles
     final byteData =
         ByteData.view(data.buffer, data.offsetInBytes, data.lengthInBytes);
-    final List<double> chunk = [];
+    var sumSquares = 0.0;
+    var sampleCount = 0;
     for (int i = 0; i < byteData.lengthInBytes - 1; i += 2) {
       final sample = byteData.getInt16(i, Endian.little);
       final normalized = sample / 32768.0;
-      chunk.add(normalized);
-      _audioBuffer.add(normalized);
+      sumSquares += normalized * normalized;
+      sampleCount++;
+      if (_onFeaturesReady != null) _audioBuffer.add(normalized);
     }
 
     // Compute RMS amplitude for waveform + fallback detection
-    if (chunk.isNotEmpty) {
-      final rms = _computeRms(chunk);
-      if (!_amplitudeController.isClosed) {
+    if (sampleCount > 0) {
+      final rms = _computeRms(sumSquares, sampleCount);
+      if (_amplitudeController.hasListener) {
         _amplitudeController.add(rms);
       }
       // Fallback distress detection: require SUSTAINED loud sound
@@ -286,27 +312,37 @@ class AudioService {
       }
     }
 
-    // Once we have enough samples for 2 seconds, extract spectrogram
-    if (_audioBuffer.length >= targetLength) {
-      final audioChunk = _audioBuffer.sublist(0, targetLength);
-      _audioBuffer.removeRange(
-          0, targetLength ~/ 2); // 50% overlap for continuity
-
-      final image = _extractSpectrogramImage(audioChunk);
-      if (image != null) {
-        _onFeaturesReady?.call(image);
+    // Evaluate a rolling two-second window every second. Economical mode
+    // skips the redundant quiet overlap, never the entire audio interval.
+    while (_onFeaturesReady != null && _audioBuffer.length >= targetLength) {
+      double peak = 0;
+      for (int i = sampleRate; i < targetLength; i++) {
+        final magnitude = _audioBuffer[i].abs();
+        if (magnitude > peak) peak = magnitude;
       }
+      final desiredHop =
+          _policy.audioHopSamples(peak: peak, sampleRate: sampleRate);
+      final last = _lastFeatureStartSample;
+      final due = last == null || _windowStartSample - last >= desiredHop;
+      if (due && (_shouldExtractFeatures?.call() ?? true)) {
+        final image = _extractSpectrogramImage(
+          _audioBuffer.sublist(0, targetLength),
+          _windowStartSample,
+        );
+        if (image != null) {
+          _lastFeatureStartSample = _windowStartSample;
+          _onFeaturesReady?.call(image);
+        }
+      }
+      _audioBuffer.removeRange(0, sampleRate);
+      _windowStartSample += sampleRate;
     }
   }
 
   /// Compute normalized RMS (range roughly -1..0 in log scale; 0 = loudest)
-  double _computeRms(List<double> samples) {
-    if (samples.isEmpty) return -1.0;
-    double sum = 0;
-    for (final s in samples) {
-      sum += s * s;
-    }
-    final rms = sqrt(sum / samples.length);
+  double _computeRms(double sumSquares, int sampleCount) {
+    if (sampleCount == 0) return -1.0;
+    final rms = sqrt(sumSquares / sampleCount);
     // Convert to log scale: 0 = loudest, -1 = silence
     if (rms < 1e-9) return -1.0;
     // Normalize: clamp to [-1, 0] where 0 = full scale
@@ -327,13 +363,24 @@ class AudioService {
   ///       → Normalize [0, 1]
   ///       → Nearest-neighbor resize to 256×256
   ///       → Replicate to 3 channels (grayscale → RGB)
-  ByteBuffer? _extractSpectrogramImage(List<double> audio) {
+  ByteBuffer? _extractSpectrogramImage(List<double> audio, int startSample) {
     try {
       const nBins = nFft ~/ 2 + 1; // 513
       final List<List<double>> melFrames = [];
+      // Reuse identical STFT frames from the previous overlapping window.
+      // 16,000 samples / hopLength (125) is exactly 128 frames.
+      final cachedStart = _cachedFrameStartSample;
+      final delta = cachedStart == null ? -1 : startSample - cachedStart;
+      final reusable = delta >= 0 && delta % hopLength == 0;
+      final frameShift = reusable ? delta ~/ hopLength : 0;
 
       // ── Step 1: Compute STFT and apply mel filterbank per frame ──────────
       for (int i = 0; i <= audio.length - nFft; i += hopLength) {
+        final previousIndex = frameShift + i ~/ hopLength;
+        if (reusable && previousIndex < _cachedLogMelFrames.length) {
+          melFrames.add(_cachedLogMelFrames[previousIndex]);
+          continue;
+        }
         // Apply Hamming window
         final windowed = Float64List(nFft);
         for (int j = 0; j < nFft; j++) {
@@ -358,7 +405,7 @@ class AudioService {
           for (int k = _melFilterStarts[m]; k < _melFilterEnds[m]; k++) {
             s += _melFilterbank[m][k] * power[k];
           }
-          melEnergies[m] = s;
+          melEnergies[m] = s > 1e-10 ? 10.0 * log(s) / ln10 : -100.0;
         }
 
         melFrames.add(melEnergies);
@@ -368,22 +415,15 @@ class AudioService {
 
       final nFrames = melFrames.length;
 
-      // ── Step 2: Convert to log-dB scale (like librosa.power_to_db) ───────
-      // spectrogram[mel_bin][time_step]
-      final spectrogram = List.generate(
-        nMels,
-        (m) => List.generate(nFrames, (t) {
-          final val = melFrames[t][m];
-          return val > 1e-10 ? 10.0 * log(val) / ln10 : -100.0;
-        }),
-      );
-
-      // ── Step 3: Find global min/max for normalization ────────────────────
+      _cachedFrameStartSample = startSample;
+      _cachedLogMelFrames = melFrames;
+      // Normalize across this window exactly as before; cached frames
+      // contain unnormalized log energies, so the model input is unchanged.
       double minVal = double.infinity;
       double maxVal = double.negativeInfinity;
       for (int m = 0; m < nMels; m++) {
         for (int t = 0; t < nFrames; t++) {
-          final v = spectrogram[m][t];
+          final v = melFrames[t][m];
           if (v < minVal) minVal = v;
           if (v > maxVal) maxVal = v;
         }
@@ -404,7 +444,7 @@ class AudioService {
           final srcCol =
               (col * nFrames / spectrogramSize).floor().clamp(0, nFrames - 1);
           final val = range > 0
-              ? ((spectrogram[srcRow][srcCol] - minVal) / range).clamp(0.0, 1.0)
+              ? ((melFrames[srcCol][srcRow] - minVal) / range).clamp(0.0, 1.0)
               : 0.0;
           final offset = (row * spectrogramSize + col) * 3;
           image[offset] = val;
@@ -432,6 +472,7 @@ class AudioService {
 
     _isListening = false;
     _onFeaturesReady = null;
+    _shouldExtractFeatures = null;
     onDistressByAmplitude = null;
 
     try {
@@ -447,6 +488,9 @@ class AudioService {
     _streamController?.close();
     _streamController = null;
     _audioBuffer.clear();
+    _cachedLogMelFrames = [];
+    _cachedFrameStartSample = null;
+    _lastFeatureStartSample = null;
 
     if (kDebugMode) {
       print('🎙 Audio listening stopped');
@@ -459,6 +503,7 @@ class AudioService {
     await _recorder?.closeRecorder();
     _recorder = null;
     _isInitialized = false;
-    await _amplitudeController.close();
+    // Keep the broadcast controller reusable after sign-out; subscribers
+    // cancel their own subscriptions.
   }
 }

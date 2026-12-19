@@ -40,6 +40,8 @@ class _MLTestScreenState extends State<MLTestScreen> {
   int _noiseCount = 0;
   final List<double> _waveformHistory = List.filled(80, 0.0);
   StreamSubscription<double>? _amplitudeSub;
+  StreamSubscription<DetectionResult>? _detectionSubscription;
+  bool _ownsMonitoring = false;
   final AudioService _audioService = AudioService();
 
   // UI state
@@ -68,11 +70,13 @@ class _MLTestScreenState extends State<MLTestScreen> {
   Future<void> _initializeML() async {
     try {
       await _mlService.initialize();
+      if (!mounted) return;
       setState(() {
         _isInitialized = true;
         _statusMessage = 'Ready to start monitoring';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _statusMessage = 'Error initializing ML: $e';
       });
@@ -82,8 +86,13 @@ class _MLTestScreenState extends State<MLTestScreen> {
   void _startMonitoring() {
     if (!_isInitialized) return;
 
-    _mlService.startMonitoring(
-      onMotion: (isAnomaly, confidence) {
+    _ownsMonitoring = !_mlService.isMonitoring;
+    _detectionSubscription?.cancel();
+    _detectionSubscription = _mlService.results.listen((result) {
+      if (!mounted) return;
+      final confidence = result.confidence;
+      if (result.type == DetectionType.motion) {
+        final isAnomaly = result.isAnomaly;
         setState(() {
           _isAnomaly = isAnomaly;
           _confidence = confidence;
@@ -101,8 +110,8 @@ class _MLTestScreenState extends State<MLTestScreen> {
             if (_recentEvents.length > 10) _recentEvents.removeLast();
           }
         });
-      },
-      onNoise: (isDistress, confidence) {
+      } else {
+        final isDistress = result.isAnomaly;
         setState(() {
           _isDistress = isDistress;
           _noiseConfidence = confidence;
@@ -119,26 +128,24 @@ class _MLTestScreenState extends State<MLTestScreen> {
             if (_recentEvents.length > 10) _recentEvents.removeLast();
           }
         });
-      },
-    );
+      }
+    });
+    if (_ownsMonitoring) _mlService.startMonitoring();
 
     // Subscribe to amplitude stream for waveform visualization
     _amplitudeSub?.cancel();
     _amplitudeSub = _audioService.amplitudeStream.listen((amp) {
       if (!mounted) return;
-      setState(() {
-        _waveformHistory.removeAt(0);
-        _waveformHistory.add(amp);
-      });
+      _waveformHistory.removeAt(0);
+      _waveformHistory.add(amp);
     });
 
     // Start UI update timer
     _uiUpdateTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
       if (!mounted) return;
 
-      final buffer = _mlService.sensorBuffer;
-      if (buffer.isNotEmpty) {
-        final latest = buffer.last;
+      final latest = _mlService.latestSensorReading;
+      if (latest != null) {
         setState(() {
           _ax = latest[0];
           _ay = latest[1];
@@ -158,7 +165,10 @@ class _MLTestScreenState extends State<MLTestScreen> {
   }
 
   void _stopMonitoring() {
-    _mlService.stopMonitoring();
+    if (_ownsMonitoring) _mlService.stopMonitoring();
+    _ownsMonitoring = false;
+    _detectionSubscription?.cancel();
+    _detectionSubscription = null;
     _uiUpdateTimer?.cancel();
     _uiUpdateTimer = null;
     _amplitudeSub?.cancel();
@@ -188,17 +198,21 @@ class _MLTestScreenState extends State<MLTestScreen> {
     _recordingTimer = Timer.periodic(const Duration(milliseconds: 20), (_) {
       if (!_isRecording || !mounted) return;
 
+      final latest = _mlService.latestSensorReading;
+      if (latest == null) return;
       _recordedSamples.add(RecordedSample(
         timestamp: DateTime.now(),
         sessionId: _recordingSessionId,
         label: _currentLabel,
-        ax: _ax,
-        ay: _ay,
-        az: _az,
-        gx: _gx,
-        gy: _gy,
-        gz: _gz,
-        magnitude: _magnitude,
+        ax: latest[0],
+        ay: latest[1],
+        az: latest[2],
+        gx: latest[3],
+        gy: latest[4],
+        gz: latest[5],
+        magnitude: sqrt(latest[0] * latest[0] +
+            latest[1] * latest[1] +
+            latest[2] * latest[2]),
       ));
 
       // Update UI periodically
@@ -336,7 +350,8 @@ class _MLTestScreenState extends State<MLTestScreen> {
     _uiUpdateTimer?.cancel();
     _recordingTimer?.cancel();
     _amplitudeSub?.cancel();
-    _mlService.dispose();
+    _detectionSubscription?.cancel();
+    if (_ownsMonitoring) _mlService.stopMonitoring();
     super.dispose();
   }
 
@@ -802,8 +817,7 @@ class _MLTestScreenState extends State<MLTestScreen> {
               ),
               const Spacer(),
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: _isMonitoring
                       ? Colors.cyanAccent.withValues(alpha: 0.15)
@@ -841,8 +855,7 @@ class _MLTestScreenState extends State<MLTestScreen> {
             _isMonitoring
                 ? 'Capturing audio at 16 kHz · FFT [40×87]'
                 : 'Start monitoring to see audio waveform',
-            style:
-                TextStyle(color: Colors.grey[500], fontSize: 11),
+            style: TextStyle(color: Colors.grey[500], fontSize: 11),
           ),
         ],
       ),
@@ -895,13 +908,12 @@ class _MLTestScreenState extends State<MLTestScreen> {
             children: [
               // Status badge
               Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
                   color: noiseColor.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(8),
-                  border:
-                      Border.all(color: noiseColor.withValues(alpha: 0.5)),
+                  border: Border.all(color: noiseColor.withValues(alpha: 0.5)),
                 ),
                 child: Text(
                   noiseLabel,
@@ -927,8 +939,7 @@ class _MLTestScreenState extends State<MLTestScreen> {
                   ),
                   Text(
                     'confidence',
-                    style:
-                        TextStyle(color: Colors.grey[500], fontSize: 11),
+                    style: TextStyle(color: Colors.grey[500], fontSize: 11),
                   ),
                 ],
               ),

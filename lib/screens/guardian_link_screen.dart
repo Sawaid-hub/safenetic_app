@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -38,12 +37,12 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
     super.initState();
     _staggerController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 500),
     );
     _myUserId = FirebaseAuth.instance.currentUser?.uid;
     _loadGuardianCount();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _staggerController.forward();
+      if (mounted) _staggerController.forward();
     });
   }
 
@@ -70,7 +69,8 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
     final code = _codeController.text.trim();
     if (code.isEmpty) {
       setState(() {
-        _statusMessage = 'Enter the invitation code shared by the person you protect.';
+        _statusMessage =
+            'Enter the invitation code shared by the person you protect.';
         _isSuccess = false;
       });
       return;
@@ -85,6 +85,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
       // The server consumes the expiring, single-use invite and registers this
       // device. Raw user IDs cannot authorize a guardian relationship.
       await GuardianFcmService.instance.registerAsGuardian(code);
+      if (!mounted) return;
 
       setState(() {
         _statusMessage = 'Linked successfully. You will receive SOS alerts.';
@@ -94,8 +95,10 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
 
       HapticFeedback.mediumImpact();
     } catch (_) {
+      if (!mounted) return;
       setState(() {
-        _statusMessage = 'Could not use that invite. It may be expired or already used.';
+        _statusMessage =
+            'Could not use that invite. It may be expired or already used.';
         _isSuccess = false;
         _isLinking = false;
       });
@@ -113,13 +116,15 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
       if (!mounted) return;
       setState(() {
         _inviteCode = data['inviteCode'] as String?;
-        _statusMessage = 'Invite created. Share the code with your guardian; it expires in 24 hours.';
+        _statusMessage =
+            'Invite created. Share the code with your guardian; it expires in 24 hours.';
         _isSuccess = true;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _statusMessage = 'Could not create an invite right now. Please try again.';
+        _statusMessage =
+            'Could not create an invite right now. Please try again.';
         _isSuccess = false;
       });
     } finally {
@@ -159,10 +164,9 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: ClipRRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+            child: SizedBox(
               child: AppBar(
-                backgroundColor: AppColors.background.withAlpha(180),
+                backgroundColor: AppColors.background,
                 elevation: 0,
                 title: const Text('Guardian Link', style: AppTextStyles.h2),
                 centerTitle: true,
@@ -219,8 +223,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('Invite a guardian',
-                          style: AppTextStyles.bodyLarge),
+                      Text('Invite a guardian', style: AppTextStyles.bodyLarge),
                       SizedBox(height: 2),
                       Text(
                         'Create a one-time code for the person who should receive your SOS alerts',
@@ -239,8 +242,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
                 color: AppColors.surfaceElevated,
-                borderRadius:
-                    BorderRadius.circular(AppConstants.radiusMedium),
+                borderRadius: BorderRadius.circular(AppConstants.radiusMedium),
                 border: Border.all(color: AppColors.border),
               ),
               child: Row(
@@ -267,7 +269,8 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
                         ? Icons.add_link_rounded
                         : Icons.copy_rounded,
                     color: AppColors.info,
-                    onTap: _inviteCode == null ? _createInvite : _copyInviteCode,
+                    onTap:
+                        _inviteCode == null ? _createInvite : _copyInviteCode,
                   ),
                 ],
               ),
@@ -280,8 +283,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: AppColors.success.withAlpha(15),
-                borderRadius:
-                    BorderRadius.circular(AppConstants.radiusSmall),
+                borderRadius: BorderRadius.circular(AppConstants.radiusSmall),
                 border: Border.all(color: AppColors.success.withAlpha(40)),
               ),
               child: Row(
@@ -350,8 +352,8 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
               ),
               decoration: InputDecoration(
                 hintText: 'Paste invitation code here...',
-                hintStyle: const TextStyle(
-                    color: AppColors.textHint, fontSize: 13),
+                hintStyle:
+                    const TextStyle(color: AppColors.textHint, fontSize: 13),
                 prefixIcon: const Icon(Icons.person_search_rounded,
                     color: AppColors.textHint, size: 20),
                 filled: true,
@@ -430,8 +432,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
                   color: _isSuccess
                       ? AppColors.success.withAlpha(15)
                       : AppColors.error.withAlpha(15),
-                  borderRadius:
-                      BorderRadius.circular(AppConstants.radiusSmall),
+                  borderRadius: BorderRadius.circular(AppConstants.radiusSmall),
                   border: Border.all(
                     color: _isSuccess
                         ? AppColors.success.withAlpha(40)
@@ -444,8 +445,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
                       _isSuccess
                           ? Icons.check_circle_rounded
                           : Icons.error_outline_rounded,
-                      color:
-                          _isSuccess ? AppColors.success : AppColors.error,
+                      color: _isSuccess ? AppColors.success : AppColors.error,
                       size: 18,
                     ),
                     const SizedBox(width: 10),
@@ -453,9 +453,8 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
                       child: Text(
                         _statusMessage!,
                         style: TextStyle(
-                          color: _isSuccess
-                              ? AppColors.success
-                              : AppColors.error,
+                          color:
+                              _isSuccess ? AppColors.success : AppColors.error,
                           fontSize: 12,
                         ),
                       ),
@@ -509,8 +508,8 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
     ]);
   }
 
-  Widget _stepRow(String number, String title, String desc, IconData icon,
-      Color color) {
+  Widget _stepRow(
+      String number, String title, String desc, IconData icon, Color color) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -554,28 +553,17 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _animatedSection(int index, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final start = (index * 0.08).clamp(0.0, 0.7);
     final end = (start + 0.3).clamp(0.0, 1.0);
-
-    final slideAnim = Tween<Offset>(
-      begin: const Offset(0, 0.15),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(
-      parent: _staggerController,
-      curve: Interval(start, end, curve: Curves.easeOutCubic),
-    ));
-
-    final fadeAnim = Tween<double>(begin: 0, end: 1).animate(
-      CurvedAnimation(
-        parent: _staggerController,
-        curve: Interval(start, end, curve: Curves.easeOut),
-      ),
-    );
-
+    final slide = _staggerController
+        .drive(
+            CurveTween(curve: Interval(start, end, curve: Curves.easeOutCubic)))
+        .drive(Tween<Offset>(begin: const Offset(0, 0.15), end: Offset.zero));
+    final fade = _staggerController
+        .drive(CurveTween(curve: Interval(start, end, curve: Curves.easeOut)));
     return SlideTransition(
-      position: slideAnim,
-      child: FadeTransition(opacity: fadeAnim, child: child),
-    );
+        position: slide, child: FadeTransition(opacity: fade, child: child));
   }
 
   Widget _glassCard(List<Widget> children) {
@@ -673,9 +661,7 @@ class _GuardianLinkScreenState extends State<GuardianLinkScreen>
               ],
               Text(label,
                   style: TextStyle(
-                      color: color,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600)),
+                      color: color, fontSize: 12, fontWeight: FontWeight.w600)),
             ],
           ),
         ),

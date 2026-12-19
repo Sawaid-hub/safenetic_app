@@ -15,6 +15,8 @@ class BleService {
   BluetoothDevice? _connectedDevice;
   StreamSubscription? _scanSubscription;
   StreamSubscription? _connectionSubscription;
+  final List<StreamSubscription<List<int>>> _characteristicSubscriptions = [];
+  bool _connecting = false;
   final _deviceController = StreamController<List<ScanResult>>.broadcast();
   final _sensorDataController =
       StreamController<Map<String, dynamic>>.broadcast();
@@ -70,6 +72,7 @@ class BleService {
         return;
       }
 
+      await _scanSubscription?.cancel();
       await FlutterBluePlus.startScan(timeout: timeout);
 
       _scanSubscription = FlutterBluePlus.scanResults.listen((results) {
@@ -85,14 +88,21 @@ class BleService {
 
   /// Stop scanning
   Future<void> stopScan() async {
-    await FlutterBluePlus.stopScan();
-    await _scanSubscription?.cancel();
-    _scanSubscription = null;
+    try {
+      await FlutterBluePlus.stopScan();
+    } finally {
+      await _scanSubscription?.cancel();
+      _scanSubscription = null;
+    }
   }
 
   /// Connect to a specific BLE device
   Future<bool> connect(BluetoothDevice device) async {
+    if (_connecting) return false;
+    if (_connectedDevice == device) return true;
+    _connecting = true;
     try {
+      await disconnect();
       await device.connect(
           autoConnect: false, timeout: const Duration(seconds: 15));
       _connectedDevice = device;
@@ -101,6 +111,7 @@ class BleService {
         _connectionStateController.add(state);
         if (state == BluetoothConnectionState.disconnected) {
           _connectedDevice = null;
+          _cancelCharacteristics();
         }
       });
 
@@ -109,19 +120,36 @@ class BleService {
       return true;
     } catch (e) {
       if (kDebugMode) print('BLE connect error: $e');
-      _connectedDevice = null;
+      await disconnect();
       return false;
+    } finally {
+      _connecting = false;
     }
   }
 
   /// Disconnect from current device
   Future<void> disconnect() async {
+    final wasConnected = _connectedDevice != null;
+    await _connectionSubscription?.cancel();
+    _connectionSubscription = null;
+    await _cancelCharacteristics();
     try {
       await _connectedDevice?.disconnect();
     } catch (e) {
       if (kDebugMode) print('BLE disconnect error: $e');
     }
     _connectedDevice = null;
+    if (wasConnected && !_connectionStateController.isClosed) {
+      _connectionStateController.add(BluetoothConnectionState.disconnected);
+    }
+  }
+
+  Future<void> _cancelCharacteristics() async {
+    final subscriptions = List.of(_characteristicSubscriptions);
+    _characteristicSubscriptions.clear();
+    for (final subscription in subscriptions) {
+      await subscription.cancel();
+    }
   }
 
   /// Discover services and subscribe to sensor characteristics
@@ -129,18 +157,20 @@ class BleService {
     final services = await device.discoverServices();
 
     for (final service in services) {
-      final serviceUuid = service.uuid.toString().toLowerCase();
+      final serviceUuid = service.uuid.str128;
 
       // Heart rate
       if (serviceUuid == _heartRateServiceUuid) {
         for (final char in service.characteristics) {
-          if (char.uuid.toString().toLowerCase() == _heartRateMeasurementUuid) {
+          if (char.uuid.str128 == _heartRateMeasurementUuid) {
             await char.setNotifyValue(true);
-            char.onValueReceived.listen((value) {
+            _characteristicSubscriptions
+                .add(char.onValueReceived.listen((value) {
               if (value.length >= 2) {
                 int heartRate;
                 // BLE heart rate format: bit 0 of flags indicates 8 vs 16-bit
-                if ((value[0] & 0x01) != 0 && value.length >= 3) {
+                if ((value[0] & 0x01) != 0) {
+                  if (value.length < 3) return;
                   heartRate = value[1] | (value[2] << 8); // 16-bit
                 } else {
                   heartRate = value[1]; // 8-bit
@@ -151,7 +181,7 @@ class BleService {
                   'timestamp': DateTime.now().millisecondsSinceEpoch,
                 });
               }
-            });
+            }));
           }
         }
       }
@@ -159,9 +189,10 @@ class BleService {
       // Accelerometer
       if (serviceUuid == _accelerometerServiceUuid) {
         for (final char in service.characteristics) {
-          if (char.uuid.toString().toLowerCase() == _accelerometerDataUuid) {
+          if (char.uuid.str128 == _accelerometerDataUuid) {
             await char.setNotifyValue(true);
-            char.onValueReceived.listen((value) {
+            _characteristicSubscriptions
+                .add(char.onValueReceived.listen((value) {
               if (value.length >= 6) {
                 // Parse signed 16-bit x, y, z
                 final x = _toSigned16(value[0] | (value[1] << 8));
@@ -175,7 +206,7 @@ class BleService {
                   'timestamp': DateTime.now().millisecondsSinceEpoch,
                 });
               }
-            });
+            }));
           }
         }
       }
@@ -192,6 +223,7 @@ class BleService {
   void dispose() {
     _scanSubscription?.cancel();
     _connectionSubscription?.cancel();
+    _cancelCharacteristics();
     _deviceController.close();
     _sensorDataController.close();
     _connectionStateController.close();

@@ -63,22 +63,50 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
   }
 
   void _startCountdown() {
+    if (_secondsRemaining == 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _triggerAlert();
+      });
+      return;
+    }
+    final initialSeconds = _secondsRemaining;
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (mounted) {
-        setState(() {
-          if (_secondsRemaining > 0) {
-            _secondsRemaining--;
-          } else {
-            _timer?.cancel();
-            _triggerAlert(); // Timer finished, send alert
-          }
-        });
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      final remaining = initialSeconds - timer.tick;
+      if (remaining <= 0) {
+        timer.cancel();
+        _triggerAlert();
+      } else {
+        setState(() => _secondsRemaining = remaining);
       }
     });
   }
 
+  bool _validLocation(LocationData? location) {
+    final lat = location?.latitude;
+    final lng = location?.longitude;
+    return lat != null &&
+        lng != null &&
+        lat.isFinite &&
+        lng.isFinite &&
+        lat.abs() <= 90 &&
+        lng.abs() <= 180;
+  }
+
+  bool _freshLocation(LocationData? location) {
+    final time = location?.time;
+    return _validLocation(location) &&
+        time != null &&
+        (DateTime.now().millisecondsSinceEpoch - time).abs() <= 30000;
+  }
+
   void _triggerAlert() {
+    if (!mounted || _isAlertSent) return;
     setState(() {
+      _secondsRemaining = 0;
       _isAlertSent = true;
       _isSendingNotifications = true;
       _deliverySummary = 'Contacting guardians...';
@@ -89,7 +117,7 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
     });
 
     // Fetch location first, then send notifications
-    if (widget.locationData != null && mounted) {
+    if (_freshLocation(widget.locationData)) {
       setState(() {
         _currentPosition = widget.locationData;
         _locationStatus =
@@ -164,11 +192,14 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
 
   Future<void> _fetchLocation() async {
     try {
-      LocationData locationData = await LocationHelper.determinePosition();
-
+      final locationData = await LocationHelper.determinePosition()
+          .timeout(const Duration(seconds: 10));
+      if (!_validLocation(locationData)) {
+        throw StateError('Location unavailable');
+      }
+      _currentPosition = locationData;
       if (mounted) {
         setState(() {
-          _currentPosition = locationData;
           _locationStatus =
               "Location Shared: ${locationData.latitude?.toStringAsFixed(4) ?? 'N/A'}, ${locationData.longitude?.toStringAsFixed(4) ?? 'N/A'}";
           _isLoading = false;
@@ -177,7 +208,7 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _locationStatus = "Error: ${e.toString()}";
+          _locationStatus = "Location unavailable";
           _isLoading = false;
         });
       }
@@ -192,7 +223,7 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
         children: [
           // 1. Map Background (Only visible AFTER alert is sent)
           Positioned.fill(
-            child: _isAlertSent && _currentPosition != null
+            child: _isAlertSent && _validLocation(_currentPosition)
                 ? GoogleMap(
                     initialCameraPosition: CameraPosition(
                       target: LatLng(_currentPosition!.latitude!,
@@ -210,7 +241,7 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
                             const InfoWindow(title: 'Emergency Location'),
                       ),
                     },
-                    myLocationEnabled: true,
+                    myLocationEnabled: false,
                     myLocationButtonEnabled: false,
                     compassEnabled: false,
                     mapToolbarEnabled: false,
@@ -629,7 +660,8 @@ class _AlertSentScreenState extends State<AlertSentScreen> {
                         onPressed: () {
                           final sosId = _activeSosId;
                           if (sosId != null && sosId.isNotEmpty) {
-                            unawaited(SosEventService.instance.resolveSos(sosId));
+                            unawaited(
+                                SosEventService.instance.resolveSos(sosId));
                           }
                           Navigator.of(context)
                               .popUntil((route) => route.isFirst);

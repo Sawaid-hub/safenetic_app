@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:tflite_flutter/tflite_flutter.dart';
 import 'audio_service.dart';
+import 'package:safenetic_app/models/monitoring_policy.dart';
 
 /// ML Service for motion detection and noise detection inference.
 ///
@@ -20,7 +21,14 @@ class MLService {
   MLService._internal();
 
   bool _isInitialized = false;
+  Future<void>? _initializing;
+  Future<void>? _disposing;
   bool _isMonitoring = false;
+  bool _motionEnabled = false;
+  final _results = StreamController<DetectionResult>.broadcast();
+  Stream<DetectionResult> get results => _results.stream;
+  Future<void> _audioOperation = Future.value();
+  int _monitoringGeneration = 0;
 
   /// Whether TFLite loaded successfully (false = stub/heuristic mode)
   bool _tfliteReady = false;
@@ -50,7 +58,10 @@ class MLService {
   double _ax = 0, _ay = 0, _az = 0;
   double _gx = 0, _gy = 0, _gz = 0;
 
-  Timer? _inferenceTimer;
+  MonitoringPolicy _policy = const MonitoringPolicy();
+  final Stopwatch _motionClock = Stopwatch();
+  Duration? _lastMotionInference;
+  double _accelerationChange = 0;
 
   // Audio service for noise detection
   final AudioService _audioService = AudioService();
@@ -66,8 +77,20 @@ class MLService {
   /// Initialize the ML models.
   /// Tries to load TFLite models; falls back to heuristic mode on failure.
   Future<void> initialize() async {
+    await _disposing;
     if (_isInitialized) return;
+    final pending = _initializing;
+    if (pending != null) return pending;
+    final future = _initialize();
+    _initializing = future;
+    try {
+      await future;
+    } finally {
+      _initializing = null;
+    }
+  }
 
+  Future<void> _initialize() async {
     try {
       _motionInterpreter = await Interpreter.fromAsset(
         'models/motion_detection.tflite',
@@ -104,13 +127,6 @@ class MLService {
       _tfliteReady = false;
     }
 
-    // Initialize audio service for noise detection
-    try {
-      await _audioService.initialize();
-    } catch (e) {
-      if (kDebugMode) print('⚠️  AudioService init failed (non-critical): $e');
-    }
-
     _isInitialized = true;
   }
 
@@ -131,8 +147,10 @@ class MLService {
   void startMonitoring({
     Function(bool isAnomaly, double confidence)? onMotion,
     Function(bool isDistress, double confidence)? onNoise,
-    Duration inferenceInterval = const Duration(milliseconds: 500),
+    MonitoringPolicy policy = const MonitoringPolicy(),
+    bool allowPermissionPrompt = true,
     bool noiseEnabled = true,
+    bool motionEnabled = true,
   }) {
     if (!_isInitialized) {
       throw StateError('MLService not initialized. Call initialize() first.');
@@ -142,53 +160,69 @@ class MLService {
 
     onMotionDetection = onMotion;
     onNoiseDetection = onNoise;
+    if (!motionEnabled && !noiseEnabled) return;
     _isMonitoring = true;
+    _motionEnabled = motionEnabled;
+    updatePolicy(policy);
+    _motionClock
+      ..reset()
+      ..start();
+    _lastMotionInference = null;
+    final generation = ++_monitoringGeneration;
 
-    // Subscribe to accelerometer
-    _accelerometerSubscription = accelerometerEventStream().listen((event) {
-      _ax = event.x;
-      _ay = event.y;
-      _az = event.z;
-      _addSensorReading();
-    });
+    if (motionEnabled) {
+      // Subscribe to accelerometer
+      _accelerometerSubscription = accelerometerEventStream().listen((event) {
+        _accelerationChange = sqrt(pow(event.x - _ax, 2) +
+            pow(event.y - _ay, 2) +
+            pow(event.z - _az, 2));
+        _ax = event.x;
+        _ay = event.y;
+        _az = event.z;
+        _addSensorReading();
+        _maybeRunMotionInference();
+      });
 
-    // Subscribe to gyroscope
-    _gyroscopeSubscription = gyroscopeEventStream().listen((event) {
-      _gx = event.x;
-      _gy = event.y;
-      _gz = event.z;
-    });
+      // Subscribe to gyroscope
+      _gyroscopeSubscription = gyroscopeEventStream().listen((event) {
+        _gx = event.x;
+        _gy = event.y;
+        _gz = event.z;
+      });
 
-    // Start periodic inference
-    _inferenceTimer = Timer.periodic(inferenceInterval, (_) {
-      _runInference();
-    });
+      // Inference is scheduled only after a fresh sensor reading.
+    }
 
     // Start audio listening for noise detection
     // ALWAYS start audio when noiseEnabled — even if TFLite model not loaded.
     // The dB amplitude fallback fires via AudioService.onDistressByAmplitude.
-    if (noiseEnabled && _audioService.isInitialized) {
-      // Wire TFLite callback (only fires if model is loaded)
-      _audioService.startListening(
-        onFeatures: (spectrogramData) {
-          if (_noiseInterpreter != null) {
-            _runTFLiteNoiseDetection(spectrogramData, onNoise);
-          }
-        },
-      );
-      // Wire amplitude fallback (always active, even without TFLite)
-      _audioService.onDistressByAmplitude = (rms) {
-        if (!_isMonitoring) return;
-        // Cooldown check
-        final now = DateTime.now();
-        if (_lastNoiseAlertTime != null &&
-            now.difference(_lastNoiseAlertTime!) < _noiseAlertCooldown) {
-          return;
+    if (noiseEnabled) {
+      _audioOperation = _audioOperation.then((_) async {
+        if (!_isMonitoring || generation != _monitoringGeneration) return;
+        try {
+          _audioService.onDistressByAmplitude = (rms) {
+            if (!_isMonitoring || generation != _monitoringGeneration) return;
+            final now = DateTime.now();
+            if (_lastNoiseAlertTime != null &&
+                now.difference(_lastNoiseAlertTime!) < _noiseAlertCooldown)
+              return;
+            _lastNoiseAlertTime = now;
+            _emitNoise(true, ((rms + 1.0) / 1.0).clamp(0.0, 1.0));
+          };
+          await _audioService.startListening(
+            allowPermissionPrompt: allowPermissionPrompt,
+            shouldExtractFeatures: () =>
+                !_noiseInferenceInFlight &&
+                _isMonitoring &&
+                generation == _monitoringGeneration,
+            onFeatures: _noiseInterpreter != null
+                ? (spectrogramData) => _runTFLiteNoiseDetection(spectrogramData)
+                : null,
+          );
+        } catch (error) {
+          debugPrint('Audio monitoring could not start: $error');
         }
-        _lastNoiseAlertTime = now;
-        final confidence = ((rms + 1.0) / 1.0).clamp(0.0, 1.0);
-        onNoise?.call(true, confidence);
-      };
+      });
     }
 
     if (kDebugMode) {
@@ -197,9 +231,41 @@ class MLService {
     }
   }
 
+  /// Changes scheduling without restarting sensor or microphone subscriptions.
+  void updatePolicy(MonitoringPolicy policy) {
+    _policy = policy;
+    _audioService.updatePolicy(policy);
+  }
+
+  void _maybeRunMotionInference() {
+    if (!_isMonitoring ||
+        !_motionEnabled ||
+        _motionInferenceInFlight ||
+        _sensorBuffer.length < motionWindowSize) return;
+    final now = _motionClock.elapsed;
+    final last = _lastMotionInference;
+    final priority = _policy.prioritizeMotion(
+      gravityDeviation: (_calculateAccelerationMagnitude() - 9.81).abs(),
+      accelerationChange: _accelerationChange,
+      angularSpeed: sqrt(_gx * _gx + _gy * _gy + _gz * _gz),
+    );
+    final interval =
+        priority ? const Duration(milliseconds: 500) : _policy.motionInterval;
+    if (last != null && now - last < interval) return;
+    _lastMotionInference = now;
+    _runInference();
+  }
+
+  /// Wait for local microphone recorder to release before starting another isolate.
+  Future<void> get audioIdle => _audioOperation;
+
   /// Stop monitoring
   void stopMonitoring() {
     _isMonitoring = false;
+    _motionEnabled = false;
+    _monitoringGeneration++;
+    onMotionDetection = null;
+    onNoiseDetection = null;
 
     _accelerometerSubscription?.cancel();
     _accelerometerSubscription = null;
@@ -207,13 +273,14 @@ class MLService {
     _gyroscopeSubscription?.cancel();
     _gyroscopeSubscription = null;
 
-    _inferenceTimer?.cancel();
-    _inferenceTimer = null;
+    _motionClock.stop();
+    _lastMotionInference = null;
 
     _sensorBuffer.clear();
 
     // Stop audio listening
-    _audioService.stopListening();
+    _audioOperation =
+        _audioOperation.then((_) => _audioService.stopListening());
 
     if (kDebugMode) print('ML monitoring stopped');
   }
@@ -236,10 +303,14 @@ class MLService {
   /// Inject accelerometer data from external source (e.g. BLE wearable).
   /// Gyroscope values default to 0 since most wearables only send accelerometer.
   void injectExternalAccelerometer(double x, double y, double z) {
+    if (!_isMonitoring || !_motionEnabled) return;
+    _accelerationChange =
+        sqrt(pow(x - _ax, 2) + pow(y - _ay, 2) + pow(z - _az, 2));
     _ax = x;
     _ay = y;
     _az = z;
     _addSensorReading();
+    _maybeRunMotionInference();
   }
 
   // =========================================================================
@@ -264,6 +335,7 @@ class MLService {
     final isolateInterpreter = _motionIsolateInterpreter;
     if (_motionInferenceInFlight || isolateInterpreter == null) return;
     _motionInferenceInFlight = true;
+    final generation = _monitoringGeneration;
     try {
       // Take the most recent window from the buffer
       final start = _sensorBuffer.length - motionWindowSize;
@@ -280,15 +352,17 @@ class MLService {
       // Run inference
       await isolateInterpreter.run(input.buffer, output);
 
-      if (!_isMonitoring) return;
+      if (!_isMonitoring || generation != _monitoringGeneration) return;
 
       final score = output[0][0];
       final isAnomaly = score > 0.85;
 
-      onMotionDetection?.call(isAnomaly, score);
+      _emitMotion(isAnomaly, score);
     } catch (e) {
       if (kDebugMode) print('TFLite motion inference error: $e');
-      _runPlaceholderMotionDetection();
+      if (_isMonitoring && generation == _monitoringGeneration) {
+        _runPlaceholderMotionDetection();
+      }
     } finally {
       _motionInferenceInFlight = false;
     }
@@ -298,7 +372,6 @@ class MLService {
   /// Input shape: [1, 256, 256, 3] (MobileNetV2 expects RGB).
   Future<void> _runTFLiteNoiseDetection(
     ByteBuffer spectrogramData,
-    Function(bool isDistress, double confidence)? onNoise,
   ) async {
     final isolateInterpreter = _noiseIsolateInterpreter;
     if (!_isMonitoring ||
@@ -307,13 +380,14 @@ class MLService {
       return;
     }
     _noiseInferenceInFlight = true;
+    final generation = _monitoringGeneration;
 
     try {
       final output = List.generate(1, (_) => List.filled(1, 0.0));
       // The Float32 byte buffer already matches the fixed model input shape.
       await isolateInterpreter.run(spectrogramData, output);
 
-      if (!_isMonitoring) return;
+      if (!_isMonitoring || generation != _monitoringGeneration) return;
 
       final score = output[0][0];
       // Higher threshold to reduce false positives
@@ -329,7 +403,7 @@ class MLService {
         _lastNoiseAlertTime = now;
       }
 
-      onNoise?.call(isDistress, score);
+      _emitNoise(isDistress, score);
     } catch (e) {
       if (kDebugMode) print('TFLite noise inference error: $e');
     } finally {
@@ -348,7 +422,27 @@ class MLService {
     final isAnomaly = magnitude > 25.0 || magnitude < 3.0;
     final confidence = isAnomaly ? 0.7 : 0.3;
 
+    _emitMotion(isAnomaly, confidence);
+  }
+
+  void _emitMotion(bool isAnomaly, double confidence) {
     onMotionDetection?.call(isAnomaly, confidence);
+    if (_results.hasListener)
+      _results.add(DetectionResult(
+          timestamp: DateTime.now(),
+          type: DetectionType.motion,
+          isAnomaly: isAnomaly,
+          confidence: confidence));
+  }
+
+  void _emitNoise(bool isDistress, double confidence) {
+    onNoiseDetection?.call(isDistress, confidence);
+    if (_results.hasListener)
+      _results.add(DetectionResult(
+          timestamp: DateTime.now(),
+          type: DetectionType.noise,
+          isAnomaly: isDistress,
+          confidence: confidence));
   }
 
   // =========================================================================
@@ -364,14 +458,32 @@ class MLService {
   List<List<double>> get sensorBuffer => List.unmodifiable(_sensorBuffer);
 
   /// Get buffer fill percentage
-  double get bufferFillPercentage => _sensorBuffer.length / motionWindowSize;
+  double get bufferFillPercentage =>
+      (_sensorBuffer.length / motionWindowSize).clamp(0.0, 1.0);
+
+  List<double>? get latestSensorReading =>
+      _sensorBuffer.isEmpty ? null : List.unmodifiable(_sensorBuffer.last);
 
   /// Current acceleration magnitude
   double get currentMagnitude => _calculateAccelerationMagnitude();
 
   /// Dispose of resources
   Future<void> dispose() async {
+    final pending = _disposing;
+    if (pending != null) return pending;
+    final future = _dispose();
+    _disposing = future;
+    try {
+      await future;
+    } finally {
+      _disposing = null;
+    }
+  }
+
+  Future<void> _dispose() async {
     stopMonitoring();
+    await _initializing;
+    await _audioOperation;
     await _audioService.dispose();
     await _motionIsolateInterpreter?.close();
     await _noiseIsolateInterpreter?.close();

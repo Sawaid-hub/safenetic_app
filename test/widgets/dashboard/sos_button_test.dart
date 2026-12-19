@@ -3,14 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safenetic_app/widgets/dashboard/sos_button.dart';
 
 void main() {
-  testWidgets('SosButton renders correctly and responds to tap', (WidgetTester tester) async {
-    // Create a dummy animation controller
-    final controller = AnimationController(
-      vsync: const TestVSync(),
-      duration: const Duration(seconds: 1),
-    );
-    final animation = Tween<double>(begin: 1.0, end: 1.1).animate(controller);
-
+  testWidgets('SosButton renders correctly and responds to tap',
+      (WidgetTester tester) async {
     bool tapped = false;
 
     await tester.pumpWidget(
@@ -18,7 +12,6 @@ void main() {
         home: Scaffold(
           body: Center(
             child: SosButton(
-              sosScaleAnimation: animation,
               onTap: () {
                 tapped = true;
               },
@@ -37,7 +30,6 @@ void main() {
 
     expect(tapped, isTrue);
 
-    // Cleanup
-    controller.dispose();
+    expect(tester.binding.hasScheduledFrame, isFalse);
   });
 }

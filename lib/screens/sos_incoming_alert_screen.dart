@@ -5,7 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 /// Full-screen emergency alert that mimics earthquake/tornado warning UI.
 ///
-/// Shows over everything (even lock screen) with pulsing red, alarm icon,
+/// Shows over everything (even lock screen) with a red gradient, alarm icon,
 /// and continuous vibration until the user acknowledges.
 class SosIncomingAlertScreen extends StatefulWidget {
   final String userName;
@@ -30,9 +30,7 @@ class SosIncomingAlertScreen extends StatefulWidget {
 }
 
 class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
-    with TickerProviderStateMixin {
-  late AnimationController _pulseController;
-  late AnimationController _iconController;
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late AnimationController _slideController;
   Timer? _vibrationTimer;
 
@@ -40,31 +38,12 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
   void initState() {
     super.initState();
 
-    // Lock screen to portrait
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-
-    // Make status bar transparent
-    SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      statusBarIconBrightness: Brightness.light,
-    ));
-
-    // Pulsing background
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat(reverse: true);
-
-    // Rotating/shaking alarm icon
-    _iconController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 400),
-    )..repeat(reverse: true);
+    WidgetsBinding.instance.addObserver(this);
 
     // Slide-up entrance
     _slideController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 600),
+      duration: const Duration(milliseconds: 280),
     )..forward();
 
     // Start continuous vibration pattern using HapticFeedback
@@ -73,6 +52,7 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
 
   void _startVibration() {
     // Trigger heavy haptic feedback repeatedly to simulate alarm vibration
+    if (_vibrationTimer != null) return;
     HapticFeedback.heavyImpact();
     _vibrationTimer = Timer.periodic(const Duration(milliseconds: 800), (_) {
       HapticFeedback.heavyImpact();
@@ -87,10 +67,18 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
   @override
   void dispose() {
     _stopVibration();
-    _pulseController.dispose();
-    _iconController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     _slideController.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startVibration();
+    } else if (state != AppLifecycleState.inactive) {
+      _stopVibration();
+    }
   }
 
   String get _alertTitle {
@@ -142,14 +130,15 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
 
   Future<void> _openMap() async {
     _stopVibration();
-    
+
     if (widget.latitude != null && widget.longitude != null) {
-      final url = Uri.parse('https://www.google.com/maps/search/?api=1&query=${widget.latitude},${widget.longitude}');
+      final url = Uri.parse(
+          'https://www.google.com/maps/search/?api=1&query=${widget.latitude},${widget.longitude}');
       if (await canLaunchUrl(url)) {
         await launchUrl(url, mode: LaunchMode.externalApplication);
       }
     }
-    
+
     if (mounted) {
       Navigator.of(context).pop();
     }
@@ -159,108 +148,104 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
-      child: Scaffold(
-        body: AnimatedBuilder(
-          animation: _pulseController,
-          builder: (context, child) {
-            final pulseValue = _pulseController.value;
-            return Container(
-              width: double.infinity,
-              height: double.infinity,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color.lerp(
-                      const Color(0xFFB71C1C),
-                      const Color(0xFFD32F2F),
-                      pulseValue,
-                    )!,
-                    Color.lerp(
-                      const Color(0xFF1A0000),
-                      const Color(0xFF3E0000),
-                      pulseValue,
-                    )!,
-                  ],
-                ),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          body: Container(
+            width: double.infinity,
+            height: double.infinity,
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xFFB71C1C), Color(0xFF1A0000)],
               ),
-              child: child,
-            );
-          },
-          child: SafeArea(
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.3),
-                end: Offset.zero,
-              ).animate(CurvedAnimation(
-                parent: _slideController,
-                curve: Curves.easeOutCubic,
-              )),
-              child: FadeTransition(
-                opacity: _slideController,
-                child: Column(
-                  children: [
-                    const SizedBox(height: 16),
+            ),
+            child: SafeArea(
+              child: SlideTransition(
+                position: MediaQuery.disableAnimationsOf(context)
+                    ? const AlwaysStoppedAnimation(Offset.zero)
+                    : _slideController
+                        .drive(CurveTween(curve: Curves.easeOutCubic))
+                        .drive(Tween<Offset>(
+                            begin: const Offset(0, 0.3), end: Offset.zero)),
+                child: FadeTransition(
+                  opacity: MediaQuery.disableAnimationsOf(context)
+                      ? const AlwaysStoppedAnimation(1.0)
+                      : _slideController,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      child: ConstrainedBox(
+                        constraints:
+                            BoxConstraints(minHeight: constraints.maxHeight),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const SizedBox(height: 16),
 
-                    // Emergency header bar
-                    _emergencyHeaderBar(),
+                            // Emergency header bar
+                            _emergencyHeaderBar(),
 
-                    const Spacer(flex: 2),
+                            const SizedBox(height: 24),
 
-                    // Pulsing alarm icon
-                    _alarmIcon(),
+                            // Alarm icon
+                            _alarmIcon(),
 
-                    const SizedBox(height: 32),
+                            const SizedBox(height: 32),
 
-                    // Alert title
-                    Text(
-                      _alertTitle,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 28,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 2.0,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
+                            // Alert title
+                            Text(
+                              _alertTitle,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 28,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 2.0,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
 
-                    const SizedBox(height: 16),
+                            const SizedBox(height: 16),
 
-                    // Alert description
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 40),
-                      child: Text(
-                        _alertDescription,
-                        style: TextStyle(
-                          color: Colors.white.withAlpha(220),
-                          fontSize: 17,
-                          fontWeight: FontWeight.w400,
-                          height: 1.5,
+                            // Alert description
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 40),
+                              child: Text(
+                                _alertDescription,
+                                style: TextStyle(
+                                  color: Colors.white.withAlpha(220),
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w400,
+                                  height: 1.5,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+
+                            const SizedBox(height: 12),
+
+                            // Timestamp
+                            Text(
+                              _formattedTime(),
+                              style: TextStyle(
+                                color: Colors.white.withAlpha(150),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+
+                            const SizedBox(height: 30),
+
+                            // Action buttons
+                            _actionButtons(),
+
+                            const SizedBox(height: 40),
+                          ],
                         ),
-                        textAlign: TextAlign.center,
                       ),
                     ),
-
-                    const SizedBox(height: 12),
-
-                    // Timestamp
-                    Text(
-                      _formattedTime(),
-                      style: TextStyle(
-                        color: Colors.white.withAlpha(150),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-
-                    const Spacer(flex: 3),
-
-                    // Action buttons
-                    _actionButtons(),
-
-                    const SizedBox(height: 40),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -271,93 +256,57 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
   }
 
   Widget _emergencyHeaderBar() {
-    return AnimatedBuilder(
-      animation: _pulseController,
-      builder: (context, child) {
-        final opacity = 0.6 + (_pulseController.value * 0.4);
-        return Opacity(opacity: opacity, child: child);
-      },
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 20),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withAlpha(25),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.white.withAlpha(40)),
-        ),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.cell_tower_rounded, color: Colors.white, size: 18),
-            SizedBox(width: 8),
-            Text(
-              'EMERGENCY ALERT',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 3.0,
-              ),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 20),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(25),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withAlpha(40)),
+      ),
+      child: const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.cell_tower_rounded, color: Colors.white, size: 18),
+          SizedBox(width: 8),
+          Text(
+            'EMERGENCY ALERT',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 13,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 3.0,
             ),
-            SizedBox(width: 8),
-            Icon(Icons.cell_tower_rounded, color: Colors.white, size: 18),
-          ],
-        ),
+          ),
+          SizedBox(width: 8),
+          Icon(Icons.cell_tower_rounded, color: Colors.white, size: 18),
+        ],
       ),
     );
   }
 
   Widget _alarmIcon() {
-    return AnimatedBuilder(
-      animation: _iconController,
-      builder: (context, _) {
-        final shake = (_iconController.value - 0.5) * 0.15;
-        return Transform.rotate(
-          angle: shake,
-          child: AnimatedBuilder(
-            animation: _pulseController,
-            builder: (context, _) {
-              final scale = 1.0 + (_pulseController.value * 0.08);
-              return Transform.scale(
-                scale: scale,
-                child: Container(
-                  width: 120,
-                  height: 120,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: Colors.white.withAlpha(30),
-                    border: Border.all(
-                      color: Colors.white.withAlpha(60),
-                      width: 3,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.red.withAlpha(
-                          (80 + _pulseController.value * 80).toInt(),
-                        ),
-                        blurRadius: 40,
-                        spreadRadius: 10,
-                      ),
-                    ],
-                  ),
-                  child: Icon(
-                    _alertIcon,
-                    color: Colors.white,
-                    size: 56,
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      },
+    return Container(
+      width: 120,
+      height: 120,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Colors.white.withAlpha(30),
+        border: Border.all(color: Colors.white.withAlpha(80), width: 3),
+        boxShadow: [
+          BoxShadow(
+              color: Colors.red.withAlpha(100), blurRadius: 24, spreadRadius: 6)
+        ],
+      ),
+      child: Icon(_alertIcon, color: Colors.white, size: 56),
     );
   }
 
   Widget _actionButtons() {
-    final hasLocation =
-        widget.latitude != null && widget.latitude!.isNotEmpty &&
-        widget.longitude != null && widget.longitude!.isNotEmpty;
+    final hasLocation = widget.latitude != null &&
+        widget.latitude!.isNotEmpty &&
+        widget.longitude != null &&
+        widget.longitude!.isNotEmpty;
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -426,7 +375,7 @@ class _SosIncomingAlertScreenState extends State<SosIncomingAlertScreen>
 
   String _formattedTime() {
     final now = DateTime.now();
-    final hour = now.hour > 12 ? now.hour - 12 : now.hour;
+    final hour = now.hour % 12 == 0 ? 12 : now.hour % 12;
     final amPm = now.hour >= 12 ? 'PM' : 'AM';
     final minute = now.minute.toString().padLeft(2, '0');
     return '$hour:$minute $amPm';

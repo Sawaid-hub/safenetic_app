@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
@@ -18,7 +17,9 @@ import 'package:safenetic_app/constants/app_routes.dart';
 import 'package:safenetic_app/services/location_service.dart';
 import 'package:safenetic_app/services/ble_service.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safenetic_app/models/monitoring_policy.dart';
+import 'package:safenetic_app/services/background_service.dart';
 import 'package:safenetic_app/constants/app_colors.dart';
 import 'package:safenetic_app/constants/app_constants.dart';
 import 'package:safenetic_app/constants/app_text_styles.dart';
@@ -39,7 +40,8 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   User? user;
   late DatabaseService _dbService;
 
@@ -49,17 +51,32 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   UserModel? _currentUserData;
 
   // Animations
-  late AnimationController _sosController;
-  late AnimationController _statusController;
   late AnimationController _staggerController;
-  late Animation<double> _sosScaleAnimation;
-  late Animation<double> _statusScaleAnimation;
 
   StreamSubscription? _userDataSubscription;
+  StreamSubscription? _emergencySubscription;
+  StreamSubscription? _backgroundStatusSubscription;
+  final _background = BackgroundServiceManager();
+  Future<void> _monitoringQueue = Future.value();
+  bool _foreground = true;
+  bool _backgroundActive = false;
+  bool _changingOwner = false;
+  bool _localMotion = false;
+  bool _localNoise = false;
+  bool _backgroundMotion = false;
+  bool _backgroundNoise = false;
+  Map<String, dynamic>? _pendingSignal;
+  late Stream<List<GuardianModel>> _guardiansStream;
+  late Stream<List<DeviceModel>> _devicesStream;
+  bool _sosInProgress = false;
+  bool _locationStarting = false;
+  bool _locationActive = true;
 
   // Fall Detection
   final MLService _mlService = MLService();
-  final bool _isFallDetectionEnabled = true;
+  SettingsProvider? _settings;
+  bool? _motionEnabled;
+  bool? _noiseEnabled;
   bool _isFallDetected = false;
   Timer? _fallAlertTimer;
   int _fallCountdown = 10;
@@ -100,19 +117,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null ||
+        lifecycle == AppLifecycleState.resumed ||
+        lifecycle == AppLifecycleState.inactive;
     user = FirebaseAuth.instance.currentUser;
 
     _staggerController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1400),
+      duration: const Duration(milliseconds: 500),
     );
 
     if (user == null) {
-      _initDummyAnimations();
       return;
     }
 
     _dbService = DatabaseService(uid: user!.uid);
+    _guardiansStream = _dbService.guardians;
+    _devicesStream = _dbService.devices;
 
     _userDataSubscription = _dbService.userData.listen((userData) {
       if (mounted) {
@@ -123,17 +146,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       }
     });
 
-    _initAnimations();
+    _settings = context.read<SettingsProvider>();
     _initFallDetection();
     _subscribeBleWearable();
     _startLocationUpdates();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _staggerController.forward();
+      if (mounted) _staggerController.forward();
     });
   }
 
   Future<void> _startLocationUpdates() async {
+    if (_locationStarting ||
+        _locationSubscription != null ||
+        !_locationActive ||
+        !mounted ||
+        user == null) return;
+    _locationStarting = true;
     try {
       final locationService = LocationService();
       final hasPermission = await locationService.checkLocationPermission();
@@ -153,30 +182,57 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         return;
       }
 
+      if (!mounted || !_locationActive) return;
       // Get initial location
       final initial = await locationService.getCurrentLocation();
-      if (initial != null && mounted) {
+      if (!mounted || !_locationActive) return;
+      if (initial != null) {
         _publishLocation(initial, moveCamera: true);
       }
 
       // Listen for updates
       final location = loc.Location();
-      location.changeSettings(
+      await location.changeSettings(
         accuracy: loc.LocationAccuracy.high,
-        interval: 5000,
-        distanceFilter: 10,
+        interval: 15000,
+        distanceFilter: 25,
       );
+      if (!mounted || !_locationActive) return;
       _locationSubscription = location.onLocationChanged.listen((locData) {
-        if (mounted) {
+        if (mounted && _locationActive) {
           _publishLocation(locData);
         }
+      }, onError: (Object error) {
+        debugPrint('Location stream error: $error');
       });
     } catch (e) {
       debugPrint('Location updates error: $e');
+    } finally {
+      _locationStarting = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      _locationActive = true;
+      _startLocationUpdates();
+      _applyDetectionSettings();
+      unawaited(_reviewPendingDetection());
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.hidden) {
+      _foreground = false;
+      _locationActive = false;
+      _applyDetectionSettings();
+      _locationSubscription?.cancel();
+      _locationSubscription = null;
     }
   }
 
   void _publishLocation(loc.LocationData location, {bool moveCamera = false}) {
+    if (location.latitude == null || location.longitude == null) return;
     _currentLocation = location;
     _locationView.value = _LocationViewState(
       location,
@@ -194,7 +250,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         latitude != null &&
         longitude != null) {
       _lastMapCameraUpdate = now;
-      _mapController!.animateCamera(
+      _mapController!.moveCamera(
         CameraUpdate.newLatLng(LatLng(latitude, longitude)),
       );
     }
@@ -203,57 +259,196 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   void _subscribeBleWearable() {
     _bleSubscription = BleService.instance.sensorData.listen((data) {
       if (data['type'] == 'accelerometer') {
-        _mlService.injectExternalAccelerometer(
-          (data['x'] as num).toDouble(),
-          (data['y'] as num).toDouble(),
-          (data['z'] as num).toDouble(),
-        );
+        final x = (data['x'] as num).toDouble();
+        final y = (data['y'] as num).toDouble();
+        final z = (data['z'] as num).toDouble();
+        if (_backgroundActive) {
+          _background.forwardWearable(x, y, z);
+        } else {
+          _mlService.injectExternalAccelerometer(x, y, z);
+        }
       }
     });
   }
 
   Future<void> _initFallDetection() async {
     try {
-      await _mlService.initialize();
-
-      // Listen for background emergencies sent to the main isolate
-      FlutterBackgroundService().on('onEmergencyEvent').listen((event) {
-        if (mounted && event != null) {
-          final type = event['type'] as String?;
-          final confidence = event['confidence'] as double?;
-
-          if (type == 'motion' && !_isFallDetected) {
-            _onFallDetected(confidence ?? 0.85);
-          } else if (type == 'noise' && !_isFallDetected) {
-            _onDistressDetected(confidence ?? 0.90);
-          }
+      await _settings?.ready;
+      if (!mounted) return;
+      _emergencySubscription = _background.events.listen((event) {
+        if (!mounted ||
+            event == null ||
+            _settings?.backgroundMonitoringEnabled != true) return;
+        if (!_foreground) {
+          // The service displays a local review notification while minimized.
+          _pendingSignal = event;
+          return;
         }
+        _handleDetection(event);
       });
+      _backgroundStatusSubscription = _background.status.listen((event) {
+        if (!mounted || _changingOwner || event?['running'] != false) return;
+        _backgroundActive = false;
+        setState(() {});
+        if (_foreground) _applyDetectionSettings();
+      });
+      _settings?.addListener(_applyDetectionSettings);
+      _applyDetectionSettings();
+      if (_foreground) unawaited(_reviewPendingDetection());
+    } catch (error) {
+      debugPrint('Detection init error: $error');
+    }
+  }
 
-      if (_isFallDetectionEnabled && mounted) {
-        final noiseEnabled =
-            context.read<SettingsProvider>().noiseDetectionEnabled;
-        _mlService.startMonitoring(
-          noiseEnabled: noiseEnabled,
-          onMotion: (isAnomaly, confidence) {
-            if (isAnomaly && !_isFallDetected && mounted) {
-              _onFallDetected(confidence);
-            }
-          },
-          onNoise: (isDistress, confidence) {
-            if (isDistress && !_isFallDetected && mounted) {
-              _onDistressDetected(confidence);
-            }
-          },
-        );
+  void _handleDetection(Map<String, dynamic> event) {
+    final confidence = (event['confidence'] as num?)?.toDouble();
+    if (event['type'] == 'motion' && _settings?.fallDetectionEnabled == true) {
+      _onFallDetected(confidence ?? 0.85);
+    } else if (event['type'] == 'noise' &&
+        _settings?.noiseDetectionEnabled == true) {
+      _onDistressDetected(confidence ?? 0.90);
+    }
+  }
+
+  Future<void> _reviewPendingDetection() async {
+    if (!_foreground ||
+        !mounted ||
+        _settings?.backgroundMonitoringEnabled != true) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (!mounted ||
+        !_foreground ||
+        _settings?.backgroundMonitoringEnabled != true) return;
+    final type = prefs.getString('background_pending_detection');
+    final timestamp = prefs.getInt('background_pending_detection_time');
+    final signal = _pendingSignal ??
+        (type == null || timestamp == null
+            ? null
+            : <String, dynamic>{'type': type, 'timestamp': timestamp});
+    _pendingSignal = null;
+    await prefs.remove('background_pending_detection');
+    await prefs.remove('background_pending_detection_time');
+    if (!mounted || !_foreground || signal == null) return;
+    final time = signal['timestamp'] as int?;
+    if (time != null && DateTime.now().millisecondsSinceEpoch - time < 120000) {
+      _handleDetection(signal);
+    }
+  }
+
+  void _applyDetectionSettings() {
+    _monitoringQueue = _monitoringQueue
+        .then((_) => _syncDetectionSettings())
+        .catchError((Object error, StackTrace stack) {
+      debugPrint('Monitoring handoff failed: $error');
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _stopLocalMonitoring() async {
+    if (_mlService.isMonitoring) _mlService.stopMonitoring();
+    _localMotion = false;
+    _localNoise = false;
+    await _mlService.audioIdle;
+  }
+
+  Future<void> _syncDetectionSettings() async {
+    final settings = _settings;
+    if (!mounted || settings == null || user == null) return;
+    final motion = settings.fallDetectionEnabled;
+    final noise = settings.noiseDetectionEnabled;
+    _motionEnabled = motion;
+    _noiseEnabled = noise;
+    final wantsBackground =
+        settings.backgroundMonitoringEnabled && (motion || noise);
+    final policy = MonitoringPolicy(
+        mode: settings.safetyMode,
+        background: !_foreground,
+        batterySaver: settings.backgroundBatterySaver);
+    _changingOwner = true;
+    try {
+      if (_backgroundActive &&
+          wantsBackground &&
+          _backgroundMotion == motion &&
+          _backgroundNoise == noise &&
+          await _background.isRunning()) {
+        await _stopLocalMonitoring();
+        _background.updatePolicy(
+            mode: policy.mode,
+            batterySaver: policy.batterySaver,
+            foreground: _foreground);
+        return;
       }
-    } catch (e) {
-      debugPrint('Fall detection init error: $e');
+      // A detector restart is only necessary when its ownership or enabled
+      // modalities change. Profile switches update cadence in place.
+      if (_backgroundActive || await _background.isRunning()) {
+        if (!await _background.stopService(clearPending: !wantsBackground)) {
+          // Do not open a second recorder while a worker is shutting down.
+          await _stopLocalMonitoring();
+          return;
+        }
+        _backgroundActive = false;
+      }
+      if (!mounted) return;
+      if (wantsBackground && _foreground) {
+        await _stopLocalMonitoring();
+        if (!mounted || !_foreground) return;
+        final started = await _background.startService(
+            motionEnabled: motion, noiseEnabled: noise);
+        if (!mounted) {
+          await _background.stopService();
+          return;
+        }
+        if (started) {
+          _backgroundActive = true;
+          _backgroundMotion = motion;
+          _backgroundNoise = noise;
+          _background.updatePolicy(
+              mode: policy.mode,
+              batterySaver: policy.batterySaver,
+              foreground: _foreground);
+          return;
+        }
+        if (!await _background.stopService()) return;
+        await settings.setBackgroundMonitoringEnabled(false);
+        if (mounted)
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text(
+                  'Background detection could not start. Check microphone and notification permissions.')));
+      }
+      if (!mounted || !_foreground || (!motion && !noise)) {
+        await _stopLocalMonitoring();
+        return;
+      }
+      if (_mlService.isMonitoring &&
+          _localMotion == motion &&
+          _localNoise == noise) {
+        _mlService.updatePolicy(policy);
+        return;
+      }
+      await _stopLocalMonitoring();
+      await _mlService.initialize();
+      if (!mounted || !_foreground) return;
+      _mlService.startMonitoring(
+          policy: policy,
+          motionEnabled: motion,
+          noiseEnabled: noise,
+          onMotion: (anomaly, confidence) {
+            if (anomaly && mounted && _foreground) _onFallDetected(confidence);
+          },
+          onNoise: (distress, confidence) {
+            if (distress && mounted && _foreground)
+              _onDistressDetected(confidence);
+          });
+      _localMotion = motion;
+      _localNoise = noise;
+    } finally {
+      _changingOwner = false;
+      if (mounted) setState(() {});
     }
   }
 
   void _onFallDetected(double confidence) {
-    if (_isFallDetected) return;
+    if (_isFallDetected || _sosInProgress) return;
     setState(() {
       _isFallDetected = true;
       _fallCountdown = _sosDelay.toInt();
@@ -262,7 +457,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _onDistressDetected(double confidence) {
-    if (_isFallDetected) return;
+    if (_isFallDetected || _sosInProgress) return;
     setState(() {
       _isFallDetected = true;
       _fallCountdown = _sosDelay.toInt();
@@ -285,87 +480,94 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           if (!countdownStarted) {
             countdownStarted = true;
             _fallAlertTimer?.cancel();
+            final initialSeconds = _fallCountdown;
             _fallAlertTimer =
                 Timer.periodic(const Duration(seconds: 1), (timer) {
-              if (!mounted) {
+              if (!mounted || !dialogContext.mounted) {
                 timer.cancel();
                 return;
               }
-              if (_fallCountdown <= 1) {
+              final remaining = initialSeconds - timer.tick;
+              if (remaining <= 0) {
                 timer.cancel();
                 Navigator.of(dialogContext).pop();
                 _triggerAutoSOS(alertType: alertType);
               } else {
-                setDialogState(() => _fallCountdown--);
+                setDialogState(() => _fallCountdown = remaining);
               }
             });
           }
 
-          return AlertDialog(
-            backgroundColor: const Color(0xFF2C2C2C),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: Row(
-              children: [
-                const Icon(Icons.warning_rounded,
-                    color: Colors.redAccent, size: 32),
-                const SizedBox(width: 12),
-                Expanded(
-                    child: Text(title,
-                        style: const TextStyle(color: Colors.white))),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(description, style: const TextStyle(color: Colors.grey)),
-                const SizedBox(height: 24),
-                Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    SizedBox(
-                      width: 100,
-                      height: 100,
-                      child: CircularProgressIndicator(
-                        value: _fallCountdown / _sosDelay,
-                        strokeWidth: 8,
-                        backgroundColor: Colors.grey[800],
-                        valueColor: const AlwaysStoppedAnimation<Color>(
-                            Colors.redAccent),
-                      ),
-                    ),
-                    Text('$_fallCountdown',
-                        style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 36,
-                            fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                const Text('Tap "I\'m OK" to cancel',
-                    style: TextStyle(color: Colors.grey, fontSize: 12)),
-              ],
-            ),
-            actions: [
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () {
-                    _cancelFallAlert();
-                    Navigator.of(dialogContext).pop();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.greenAccent,
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                  child: const Text('I\'m OK - Cancel Alert',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
-                ),
+          return PopScope(
+            canPop: false,
+            child: AlertDialog(
+              backgroundColor: const Color(0xFF2C2C2C),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(20)),
+              title: Row(
+                children: [
+                  const Icon(Icons.warning_rounded,
+                      color: Colors.redAccent, size: 32),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Text(title,
+                          style: const TextStyle(color: Colors.white))),
+                ],
               ),
-            ],
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(description, style: const TextStyle(color: Colors.grey)),
+                  const SizedBox(height: 24),
+                  Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox(
+                        width: 100,
+                        height: 100,
+                        child: CircularProgressIndicator(
+                          value: _sosDelay > 0
+                              ? (_fallCountdown / _sosDelay).clamp(0.0, 1.0)
+                              : 0.0,
+                          strokeWidth: 8,
+                          backgroundColor: Colors.grey[800],
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                              Colors.redAccent),
+                        ),
+                      ),
+                      Text('$_fallCountdown',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 36,
+                              fontWeight: FontWeight.bold)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('Tap "I\'m OK" to cancel',
+                      style: TextStyle(color: Colors.grey, fontSize: 12)),
+                ],
+              ),
+              actions: [
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: () {
+                      _cancelFallAlert();
+                      Navigator.of(dialogContext).pop();
+                    },
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.greenAccent,
+                      foregroundColor: Colors.black,
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
+                    ),
+                    child: const Text('I\'m OK - Cancel Alert',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
           );
         },
       ),
@@ -387,45 +589,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     _startSosSequence(alertType: alertType);
   }
 
-  void _initDummyAnimations() {
-    _sosController = AnimationController(vsync: this);
-    _statusController = AnimationController(vsync: this);
-    _sosScaleAnimation = const AlwaysStoppedAnimation(1.0);
-    _statusScaleAnimation = const AlwaysStoppedAnimation(1.0);
-  }
-
-  void _initAnimations() {
-    _sosController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    )..repeat(reverse: true);
-
-    _sosScaleAnimation = Tween<double>(begin: 1.0, end: 1.1).animate(
-      CurvedAnimation(parent: _sosController, curve: Curves.easeInOut),
-    );
-
-    _statusController = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 2),
-    )..repeat(reverse: true);
-
-    _statusScaleAnimation = Tween<double>(begin: 1.0, end: 1.15).animate(
-      CurvedAnimation(parent: _statusController, curve: Curves.easeInOut),
-    );
-  }
-
   @override
   void dispose() {
-    try {
-      _sosController.dispose();
-      _statusController.dispose();
-      _staggerController.dispose();
-    } catch (e) {
-      // Ignore errors if disposing dummy animations
-    }
+    WidgetsBinding.instance.removeObserver(this);
+    _settings?.removeListener(_applyDetectionSettings);
+    _staggerController.dispose();
     _fallAlertTimer?.cancel();
     _mlService.dispose();
     _userDataSubscription?.cancel();
+    _emergencySubscription?.cancel();
+    _backgroundStatusSubscription?.cancel();
+    unawaited(_background.stopService());
     _bleSubscription?.cancel();
     _locationSubscription?.cancel();
     _locationView.dispose();
@@ -457,22 +631,23 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     double lat;
     double lng;
 
-    if (_currentLocation != null) {
-      lat = _currentLocation!.latitude ?? 0;
-      lng = _currentLocation!.longitude ?? 0;
+    if (_currentLocation?.latitude != null &&
+        _currentLocation?.longitude != null) {
+      lat = _currentLocation!.latitude!;
+      lng = _currentLocation!.longitude!;
     } else {
       // Fallback: try quick fetch
       final locationService = LocationService();
       final loc = await locationService.getCurrentLocation();
-      if (loc == null) {
+      if (loc?.latitude == null || loc?.longitude == null) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Location unavailable')),
         );
         return;
       }
-      lat = loc.latitude ?? 0;
-      lng = loc.longitude ?? 0;
+      lat = loc!.latitude!;
+      lng = loc.longitude!;
     }
 
     final mapsLink = 'https://maps.google.com/?q=$lat,$lng';
@@ -512,7 +687,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                             color: const Color(0xFF25D366).withAlpha(60)),
                       ),
                       child: Center(
-                        child: Text(g.name[0].toUpperCase(),
+                        child: Text(
+                            g.name.isEmpty ? '?' : g.name[0].toUpperCase(),
                             style: const TextStyle(
                                 color: Color(0xFF25D366),
                                 fontWeight: FontWeight.w700,
@@ -575,22 +751,22 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   Future<void> _startSosSequence({String alertType = 'manual'}) async {
-    if (!mounted) return;
+    if (!mounted || _sosInProgress) return;
+    _sosInProgress = true;
 
     final guardianMaps = _latestGuardians.map((g) => g.toMap()).toList();
 
-    context.push(AppRoutes.alertSent, extra: {
-      'sosDelaySeconds': _sosDelay,
-      'guardians': guardianMaps,
-      'alertType': alertType,
-      'userName': _currentUserData?.name ?? 'User',
-      'locationData': _currentLocation != null
-          ? loc.LocationData.fromMap({
-              'latitude': _currentLocation!.latitude,
-              'longitude': _currentLocation!.longitude,
-            })
-          : null,
-    });
+    try {
+      await context.push(AppRoutes.alertSent, extra: {
+        'sosDelaySeconds': alertType == 'manual' ? _sosDelay : 0.0,
+        'guardians': guardianMaps,
+        'alertType': alertType,
+        'userName': _currentUserData?.name ?? 'User',
+        'locationData': _currentLocation,
+      });
+    } finally {
+      _sosInProgress = false;
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -598,27 +774,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════════════════════
 
   Widget _staggered(int index, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final start = (index * 0.07).clamp(0.0, 0.65);
     final end = (start + 0.35).clamp(0.0, 1.0);
-
+    final slide = _staggerController
+        .drive(
+            CurveTween(curve: Interval(start, end, curve: Curves.easeOutCubic)))
+        .drive(Tween<Offset>(begin: const Offset(0, 0.12), end: Offset.zero));
+    final fade = _staggerController
+        .drive(CurveTween(curve: Interval(start, end, curve: Curves.easeOut)));
     return SlideTransition(
-      position: Tween<Offset>(
-        begin: const Offset(0, 0.12),
-        end: Offset.zero,
-      ).animate(CurvedAnimation(
-        parent: _staggerController,
-        curve: Interval(start, end, curve: Curves.easeOutCubic),
-      )),
-      child: FadeTransition(
-        opacity: Tween<double>(begin: 0, end: 1).animate(
-          CurvedAnimation(
-            parent: _staggerController,
-            curve: Interval(start, end, curve: Curves.easeOut),
-          ),
-        ),
-        child: child,
-      ),
-    );
+        position: slide, child: FadeTransition(opacity: fade, child: child));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -846,10 +1012,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: ClipRRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+            child: SizedBox(
               child: AppBar(
-                backgroundColor: AppColors.background.withAlpha(180),
+                backgroundColor: AppColors.background,
                 elevation: 0,
                 leading: Padding(
                   padding: const EdgeInsets.all(4),
@@ -888,8 +1053,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   0,
                   RepaintBoundary(
                     child: StatusCard(
-                      statusController: _statusController,
-                      statusScaleAnimation: _statusScaleAnimation,
+                      isMonitoring:
+                          _backgroundActive || _mlService.isMonitoring,
+                      monitoringLabel:
+                          '${_settings?.safetyMode.label ?? "Balanced"} · ${_backgroundActive ? "Background detection" : "While app is open"}',
                     ),
                   )),
               const SizedBox(height: 32),
@@ -900,7 +1067,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                   RepaintBoundary(
                     child: Center(
                       child: SosButton(
-                        sosScaleAnimation: _sosScaleAnimation,
                         onTap: _startSosSequence,
                       ),
                     ),
@@ -949,7 +1115,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Widget _buildGuardiansSection() {
     return StreamBuilder<List<GuardianModel>>(
-      stream: _dbService.guardians,
+      stream: _guardiansStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return const Text("Error loading guardians",
@@ -1099,8 +1265,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     return ValueListenableBuilder<_LocationViewState>(
       valueListenable: _locationView,
       builder: (context, locationView, child) {
-        final lat = locationView.location?.latitude ?? 33.6844;
-        final lng = locationView.location?.longitude ?? 73.0479;
+        final lat = locationView.location?.latitude;
+        final lng = locationView.location?.longitude;
         return _glassCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1117,7 +1283,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                         Text(locationView.address,
                             style: AppTextStyles.bodyMedium
                                 .copyWith(color: AppColors.textPrimary)),
-                        const Text('Live tracking active',
+                        Text(
+                            lat != null && lng != null
+                                ? 'Live location'
+                                : 'Waiting for location',
                             style: AppTextStyles.bodySmall),
                       ],
                     ),
@@ -1125,47 +1294,48 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                 ],
               ),
               const SizedBox(height: 14),
-              RepaintBoundary(
-                child: ClipRRect(
-                  borderRadius:
-                      BorderRadius.circular(AppConstants.radiusMedium),
-                  child: Container(
-                    height: 150,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white.withAlpha(10)),
-                      borderRadius:
-                          BorderRadius.circular(AppConstants.radiusMedium),
-                    ),
-                    child: GoogleMap(
-                      initialCameraPosition: CameraPosition(
-                        target: LatLng(lat, lng),
-                        zoom: 15,
+              if (lat != null && lng != null)
+                RepaintBoundary(
+                  child: ClipRRect(
+                    borderRadius:
+                        BorderRadius.circular(AppConstants.radiusMedium),
+                    child: Container(
+                      height: 150,
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.white.withAlpha(10)),
+                        borderRadius:
+                            BorderRadius.circular(AppConstants.radiusMedium),
                       ),
-                      style: _darkMapStyle,
-                      onMapCreated: (controller) {
-                        _mapController = controller;
-                      },
-                      markers: {
-                        Marker(
-                          markerId: const MarkerId('me'),
-                          position: LatLng(lat, lng),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                              BitmapDescriptor.hueAzure),
+                      child: GoogleMap(
+                        initialCameraPosition: CameraPosition(
+                          target: LatLng(lat, lng),
+                          zoom: 15,
                         ),
-                      },
-                      myLocationEnabled: false,
-                      zoomControlsEnabled: false,
-                      mapToolbarEnabled: false,
-                      compassEnabled: false,
-                      scrollGesturesEnabled: false,
-                      rotateGesturesEnabled: false,
-                      tiltGesturesEnabled: false,
-                      zoomGesturesEnabled: false,
-                      liteModeEnabled: false,
+                        style: _darkMapStyle,
+                        onMapCreated: (controller) {
+                          _mapController = controller;
+                        },
+                        markers: {
+                          Marker(
+                            markerId: const MarkerId('me'),
+                            position: LatLng(lat, lng),
+                            icon: BitmapDescriptor.defaultMarkerWithHue(
+                                BitmapDescriptor.hueAzure),
+                          ),
+                        },
+                        myLocationEnabled: false,
+                        zoomControlsEnabled: false,
+                        mapToolbarEnabled: false,
+                        compassEnabled: false,
+                        scrollGesturesEnabled: false,
+                        rotateGesturesEnabled: false,
+                        tiltGesturesEnabled: false,
+                        zoomGesturesEnabled: false,
+                        liteModeEnabled: true,
+                      ),
                     ),
                   ),
                 ),
-              ),
               const SizedBox(height: 14),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -1204,7 +1374,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Widget _buildDevicesSection() {
     return StreamBuilder<List<DeviceModel>>(
-      stream: _dbService.devices,
+      stream: _devicesStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) return const SizedBox();
         final devices = snapshot.data ?? [];
@@ -1249,85 +1419,92 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Future<void> _openBleScanSheet() async {
     final ble = BleService.instance;
     await ble.startScan(force: true);
-    if (!mounted) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (sheetContext) => ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-            decoration: BoxDecoration(
-              color: const Color(0xEE202A3A),
-              border: Border.all(color: Colors.white.withAlpha(35)),
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(28)),
-            ),
-            child: StreamBuilder<List<ScanResult>>(
-              stream: ble.scanResults,
-              builder: (context, snapshot) {
-                final devices = snapshot.data ?? [];
-                return Column(mainAxisSize: MainAxisSize.min, children: [
-                  Row(children: [
-                    const Expanded(
-                        child: Text('Nearby Bluetooth devices',
-                            style: AppTextStyles.h3)),
-                    IconButton(
-                        onPressed: () {
-                          ble.stopScan();
-                          Navigator.pop(sheetContext);
-                        },
-                        icon: const Icon(Icons.close)),
-                  ]),
-                  if (devices.isEmpty)
-                    const Padding(
-                        padding: EdgeInsets.all(30),
-                        child: CircularProgressIndicator())
-                  else
-                    ...devices.map((result) => ListTile(
-                          leading:
-                              const Icon(Icons.watch, color: AppColors.info),
-                          title: Text(result.device.platformName),
-                          subtitle: Text('Signal ${result.rssi} dBm'),
-                          trailing: TextButton(
-                            onPressed: () async {
-                              await ble.stopScan();
-                              final connected =
-                                  await ble.connect(result.device);
-                              if (connected) {
-                                final remoteId = result.device.remoteId.str;
-                                final saved = await _dbService.devices.first;
-                                if (!saved.any((device) =>
-                                    device.macAddress == remoteId)) {
-                                  await _dbService.addDevice(DeviceModel(
-                                      id: '',
-                                      name: result.device.platformName,
-                                      type: 'Smart Watch',
-                                      macAddress: remoteId,
-                                      isConnected: true));
+    if (!mounted) {
+      await ble.stopScan();
+      return;
+    }
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetContext) => ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          child: SizedBox(
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              decoration: BoxDecoration(
+                color: const Color(0xFF202A3A),
+                border: Border.all(color: Colors.white.withAlpha(35)),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(28)),
+              ),
+              child: StreamBuilder<List<ScanResult>>(
+                stream: ble.scanResults,
+                builder: (context, snapshot) {
+                  final devices = snapshot.data ?? [];
+                  return Column(mainAxisSize: MainAxisSize.min, children: [
+                    Row(children: [
+                      const Expanded(
+                          child: Text('Nearby Bluetooth devices',
+                              style: AppTextStyles.h3)),
+                      IconButton(
+                          onPressed: () {
+                            ble.stopScan();
+                            Navigator.pop(sheetContext);
+                          },
+                          icon: const Icon(Icons.close)),
+                    ]),
+                    if (devices.isEmpty)
+                      const Padding(
+                          padding: EdgeInsets.all(30),
+                          child: CircularProgressIndicator())
+                    else
+                      ...devices.map((result) => ListTile(
+                            leading:
+                                const Icon(Icons.watch, color: AppColors.info),
+                            title: Text(result.device.platformName),
+                            subtitle: Text('Signal ${result.rssi} dBm'),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                await ble.stopScan();
+                                final connected =
+                                    await ble.connect(result.device);
+                                if (connected) {
+                                  final remoteId = result.device.remoteId.str;
+                                  final saved = await _dbService.devices.first;
+                                  if (!saved.any((device) =>
+                                      device.macAddress == remoteId)) {
+                                    await _dbService.addDevice(DeviceModel(
+                                        id: '',
+                                        name: result.device.platformName,
+                                        type: 'Smart Watch',
+                                        macAddress: remoteId,
+                                        isConnected: true));
+                                  }
                                 }
-                              }
-                              if (sheetContext.mounted)
-                                Navigator.pop(sheetContext);
-                              if (mounted)
-                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                                    content: Text(connected
-                                        ? 'Paired with ${result.device.platformName}'
-                                        : 'Could not pair with device')));
-                            },
-                            child: const Text('Pair'),
-                          ),
-                        )),
-                ]);
-              },
+                                if (sheetContext.mounted)
+                                  Navigator.pop(sheetContext);
+                                if (mounted)
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                      SnackBar(
+                                          content: Text(connected
+                                              ? 'Paired with ${result.device.platformName}'
+                                              : 'Could not pair with device')));
+                              },
+                              child: const Text('Pair'),
+                            ),
+                          )),
+                  ]);
+                },
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      await ble.stopScan();
+    }
   }
 
   Widget _buildDeviceTile(DeviceModel device) {

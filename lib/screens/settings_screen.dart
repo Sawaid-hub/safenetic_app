@@ -5,8 +5,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:provider/provider.dart';
+import 'package:safenetic_app/models/monitoring_policy.dart';
 import 'dart:async';
-import 'dart:ui';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safenetic_app/constants/app_colors.dart';
 import 'package:safenetic_app/constants/app_constants.dart';
@@ -38,7 +38,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   BatteryState? _batteryState;
   StreamSubscription<BatteryState>? _batterySub;
 
-  bool _fallDetection = true;
   bool _voiceCommands = true;
   double _sensitivity = 0.5;
 
@@ -53,12 +52,12 @@ class _SettingsScreenState extends State<SettingsScreen>
     super.initState();
     _staggerController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 500),
     );
     _init();
     // Start stagger animation after frame renders
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _staggerController.forward();
+      if (mounted) _staggerController.forward();
     });
   }
 
@@ -83,7 +82,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     final p = await SharedPreferences.getInstance();
     if (!mounted) return;
     setState(() {
-      _fallDetection = p.getBool('ai_fall_detection_enabled') ?? true;
       _voiceCommands = p.getBool('voice_commands_enabled') ?? true;
       _sensitivity = p.getDouble('fall_sensitivity') ?? 0.5;
     });
@@ -173,10 +171,9 @@ class _SettingsScreenState extends State<SettingsScreen>
         appBar: PreferredSize(
           preferredSize: const Size.fromHeight(kToolbarHeight),
           child: ClipRRect(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+            child: SizedBox(
               child: AppBar(
-                backgroundColor: AppColors.background.withAlpha(180),
+                backgroundColor: AppColors.background,
                 elevation: 0,
                 title: const Text('Settings', style: AppTextStyles.h2),
                 centerTitle: true,
@@ -269,11 +266,44 @@ class _SettingsScreenState extends State<SettingsScreen>
       _animatedSection(
           5,
           _glassCard([
-            _switchRow('AI Fall Detection', 'Auto-detect accidents via sensors',
-                Icons.sensors_rounded, _fallDetection, (v) {
-              setState(() => _fallDetection = v);
-              _savePref('ai_fall_detection_enabled', v);
-            }),
+            Consumer<SettingsProvider>(
+              builder: (ctx, settings, _) => _tapRow(
+                'Safety mode',
+                '${settings.safetyMode.label} · ${settings.safetyMode.description}',
+                Icons.shield_outlined,
+                () => _showSafetyModes(settings),
+              ),
+            ),
+            _glassDivider(),
+            Consumer<SettingsProvider>(
+              builder: (ctx, settings, _) => _switchRow(
+                'Background detection',
+                'Monitor when minimized. Tap detection notifications to review SOS; off stops sensors and mic when hidden.',
+                Icons.notifications_active_outlined,
+                settings.backgroundMonitoringEnabled,
+                (value) => settings.setBackgroundMonitoringEnabled(value),
+              ),
+            ),
+            _glassDivider(),
+            Consumer<SettingsProvider>(
+              builder: (ctx, settings, _) => _switchRow(
+                'Background battery saver',
+                'Reduce redundant quiet audio and motion checks without switching off detection.',
+                Icons.battery_saver,
+                settings.backgroundBatterySaver,
+                (value) => settings.setBackgroundBatterySaver(value),
+              ),
+            ),
+            _glassDivider(),
+            Consumer<SettingsProvider>(
+              builder: (ctx, settings, _) => _switchRow(
+                'AI Fall Detection',
+                'Auto-detect accidents via sensors',
+                Icons.sensors_rounded,
+                settings.fallDetectionEnabled,
+                (v) => settings.setFallDetectionEnabled(v),
+              ),
+            ),
             _glassDivider(),
             Consumer<SettingsProvider>(
               builder: (ctx, settings, _) => _switchRow(
@@ -295,7 +325,17 @@ class _SettingsScreenState extends State<SettingsScreen>
               'ML Developer Studio',
               'Live inference test & raw sensor visualizations',
               Icons.developer_board_rounded,
-              () => context.push(AppRoutes.mlTest),
+              () {
+                if (context
+                    .read<SettingsProvider>()
+                    .backgroundMonitoringEnabled) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      content: Text(
+                          'Turn off background detection before opening the live ML studio.')));
+                } else {
+                  context.push(AppRoutes.mlTest);
+                }
+              },
             ),
             _glassDivider(),
             _sliderRow(
@@ -354,29 +394,58 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ANIMATION HELPERS
   // ═══════════════════════════════════════════════════════════════════════════
 
-  Widget _animatedSection(int index, Widget child) {
-    final start = (index * 0.06).clamp(0.0, 0.7);
-    final end = (start + 0.3).clamp(0.0, 1.0);
-
-    final slideAnim = Tween<Offset>(
-      begin: const Offset(0, 0.15),
-      end: Offset.zero,
-    ).animate(CurvedAnimation(
-      parent: _staggerController,
-      curve: Interval(start, end, curve: Curves.easeOutCubic),
-    ));
-
-    final fadeAnim = Tween<double>(begin: 0, end: 1).animate(
-      CurvedAnimation(
-        parent: _staggerController,
-        curve: Interval(start, end, curve: Curves.easeOut),
+  Future<void> _showSafetyModes(SettingsProvider settings) async {
+    final selected = await showModalBottomSheet<SafetyMode>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: Text('Safety mode', style: AppTextStyles.h2)),
+                for (final mode in SafetyMode.values)
+                  ListTile(
+                    leading: Icon(
+                        switch (mode) {
+                          SafetyMode.balanced => Icons.shield_outlined,
+                          SafetyMode.travelling => Icons.travel_explore,
+                          SafetyMode.hiking => Icons.hiking,
+                          SafetyMode.driving => Icons.directions_car_outlined,
+                        },
+                        color: AppColors.accent),
+                    title: Text(mode.label),
+                    subtitle: Text(mode.description),
+                    trailing: mode == settings.safetyMode
+                        ? const Icon(Icons.check_circle,
+                            color: AppColors.accent)
+                        : null,
+                    onTap: () => Navigator.pop(sheetContext, mode),
+                  ),
+              ]),
+        ),
       ),
     );
+    if (selected != null && mounted) await settings.setSafetyMode(selected);
+  }
 
+  Widget _animatedSection(int index, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+    final start = (index * 0.06).clamp(0.0, 0.7);
+    final end = (start + 0.3).clamp(0.0, 1.0);
+    final slide = _staggerController
+        .drive(
+            CurveTween(curve: Interval(start, end, curve: Curves.easeOutCubic)))
+        .drive(Tween<Offset>(begin: const Offset(0, 0.15), end: Offset.zero));
+    final fade = _staggerController
+        .drive(CurveTween(curve: Interval(start, end, curve: Curves.easeOut)));
     return SlideTransition(
-      position: slideAnim,
-      child: FadeTransition(opacity: fadeAnim, child: child),
-    );
+        position: slide, child: FadeTransition(opacity: fade, child: child));
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1003,176 +1072,180 @@ class _SettingsScreenState extends State<SettingsScreen>
   // BLE SCAN SHEET (Glassmorphism)
   // ═══════════════════════════════════════════════════════════════════════════
 
-  void _openScanSheet() {
+  Future<void> _openScanSheet() async {
     try {
       final ble = BleService.instance;
-      ble.startScan();
+      await ble.startScan(force: true);
+      if (!mounted) {
+        await ble.stopScan();
+        return;
+      }
 
-      showModalBottomSheet(
-        context: context,
-        backgroundColor: Colors.transparent,
-        isScrollControlled: true,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(
-              top: Radius.circular(AppConstants.radiusXLarge)),
-        ),
-        builder: (ctx) {
-          return Container(
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  AppColors.surfaceLight,
-                  AppColors.surface,
-                ],
+      try {
+        await showModalBottomSheet(
+          context: context,
+          backgroundColor: Colors.transparent,
+          isScrollControlled: true,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(
+                top: Radius.circular(AppConstants.radiusXLarge)),
+          ),
+          builder: (ctx) {
+            return Container(
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    AppColors.surfaceLight,
+                    AppColors.surface,
+                  ],
+                ),
+                borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(AppConstants.radiusXLarge)),
+                border: Border.all(color: Colors.white.withAlpha(15)),
               ),
-              borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(AppConstants.radiusXLarge)),
-              border: Border.all(color: Colors.white.withAlpha(15)),
-            ),
-            child: StreamBuilder<List<ScanResult>>(
-              stream: ble.scanResults,
-              builder: (context, snapshot) {
-                final devices = snapshot.data ?? [];
-                return Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Handle
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          margin: const EdgeInsets.only(bottom: 20),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withAlpha(30),
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text('Scanning for Devices',
-                              style: AppTextStyles.h3),
-                          _glassIconButton(
-                            icon: Icons.close_rounded,
-                            onPressed: () {
-                              ble.stopScan();
-                              Navigator.pop(ctx);
-                            },
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      if (devices.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 30),
-                          child: Center(
-                            child: Column(
-                              children: [
-                                SizedBox(
-                                  width: 44,
-                                  height: 44,
-                                  child: CircularProgressIndicator(
-                                    color: AppColors.info,
-                                    strokeWidth: 3,
-                                    backgroundColor: Colors.white.withAlpha(10),
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                const Text('Looking for nearby devices...',
-                                    style: AppTextStyles.bodyMedium),
-                              ],
+              child: StreamBuilder<List<ScanResult>>(
+                stream: ble.scanResults,
+                builder: (context, snapshot) {
+                  final devices = snapshot.data ?? [];
+                  return Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Handle
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 4,
+                            margin: const EdgeInsets.only(bottom: 20),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withAlpha(30),
+                              borderRadius: BorderRadius.circular(2),
                             ),
                           ),
-                        )
-                      else
-                        ...devices.take(8).map((r) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withAlpha(8),
-                                  borderRadius: BorderRadius.circular(
-                                      AppConstants.radiusMedium),
-                                  border: Border.all(
-                                      color: Colors.white.withAlpha(10)),
-                                ),
-                                child: Row(
-                                  children: [
-                                    _glowingIcon(Icons.bluetooth_rounded,
-                                        color: AppColors.info),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(r.device.platformName,
-                                              style: AppTextStyles.bodyLarge),
-                                          Text('Signal: ${r.rssi} dBm',
-                                              style: AppTextStyles.bodySmall),
-                                        ],
+                        ),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text('Nearby Bluetooth devices',
+                                style: AppTextStyles.h3),
+                            _glassIconButton(
+                              icon: Icons.close_rounded,
+                              onPressed: () {
+                                ble.stopScan();
+                                Navigator.pop(ctx);
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        if (devices.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 30),
+                            child: Center(
+                              child: Column(
+                                children: [
+                                  const Icon(Icons.bluetooth_searching,
+                                      color: AppColors.info, size: 44),
+                                  const SizedBox(height: 16),
+                                  const Text(
+                                      'No devices found yet. Check Bluetooth and permissions.',
+                                      style: AppTextStyles.bodyMedium),
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          ...devices.take(8).map((r) => Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 4),
+                                child: Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withAlpha(8),
+                                    borderRadius: BorderRadius.circular(
+                                        AppConstants.radiusMedium),
+                                    border: Border.all(
+                                        color: Colors.white.withAlpha(10)),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      _glowingIcon(Icons.bluetooth_rounded,
+                                          color: AppColors.info),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(r.device.platformName,
+                                                style: AppTextStyles.bodyLarge),
+                                            Text('Signal: ${r.rssi} dBm',
+                                                style: AppTextStyles.bodySmall),
+                                          ],
+                                        ),
                                       ),
-                                    ),
-                                    _glassPill(
-                                      label: 'Pair',
-                                      color: AppColors.info,
-                                      onTap: () async {
-                                        final messenger =
-                                            ScaffoldMessenger.of(context);
-                                        await ble.stopScan();
-                                        final ok = await ble.connect(r.device);
-                                        if (ok) {
-                                          final devices =
-                                              await _dbService?.devices.first ??
-                                                  [];
-                                          final id = r.device.remoteId.str;
-                                          if (!devices
-                                              .any((d) => d.macAddress == id)) {
-                                            await _dbService
-                                                ?.addDevice(DeviceModel(
-                                              id: '',
-                                              name: r.device.platformName,
-                                              type: 'Smart Watch',
-                                              macAddress: id,
-                                              isConnected: true,
+                                      _glassPill(
+                                        label: 'Pair',
+                                        color: AppColors.info,
+                                        onTap: () async {
+                                          final messenger =
+                                              ScaffoldMessenger.of(context);
+                                          await ble.stopScan();
+                                          final ok =
+                                              await ble.connect(r.device);
+                                          if (ok) {
+                                            final devices = await _dbService
+                                                    ?.devices.first ??
+                                                [];
+                                            final id = r.device.remoteId.str;
+                                            if (!devices.any(
+                                                (d) => d.macAddress == id)) {
+                                              await _dbService
+                                                  ?.addDevice(DeviceModel(
+                                                id: '',
+                                                name: r.device.platformName,
+                                                type: 'Smart Watch',
+                                                macAddress: id,
+                                                isConnected: true,
+                                              ));
+                                            }
+                                          }
+                                          if (ctx.mounted) {
+                                            Navigator.pop(ctx);
+                                          }
+                                          if (mounted) {
+                                            setState(() {});
+                                            messenger.showSnackBar(SnackBar(
+                                              content: Text(ok
+                                                  ? 'Connected to ${r.device.platformName}'
+                                                  : 'Failed to connect'),
+                                              backgroundColor: ok
+                                                  ? AppColors.success
+                                                  : AppColors.error,
                                             ));
                                           }
-                                        }
-                                        if (ctx.mounted) {
-                                          Navigator.pop(ctx);
-                                        }
-                                        if (mounted) {
-                                          setState(() {});
-                                          messenger.showSnackBar(SnackBar(
-                                            content: Text(ok
-                                                ? 'Connected to ${r.device.platformName}'
-                                                : 'Failed to connect'),
-                                            backgroundColor: ok
-                                                ? AppColors.success
-                                                : AppColors.error,
-                                          ));
-                                        }
-                                      },
-                                    ),
-                                  ],
+                                        },
+                                      ),
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            )),
-                    ],
-                  ),
-                );
-              },
-            ),
-          );
-        },
-      );
+                              )),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            );
+          },
+        );
+      } finally {
+        await ble.stopScan();
+      }
     } catch (e) {
       debugPrint('BLE Scan Exception: $e');
     }

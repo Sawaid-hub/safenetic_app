@@ -18,6 +18,8 @@ class BatteryOptimizationService extends ChangeNotifier {
   int _batteryLevel = 100;
   bool _isLowPowerMode = false;
   StreamSubscription<BatteryState>? _batteryStateSubscription;
+  Timer? _pollTimer;
+  bool _disposed = false;
 
   int get batteryLevel => _batteryLevel;
   bool get isLowPowerMode => _isLowPowerMode;
@@ -27,26 +29,34 @@ class BatteryOptimizationService extends ChangeNotifier {
 
   Future<void> _init() async {
     try {
-      _batteryLevel = await _battery.batteryLevel;
-      _updatePowerMode();
+      await _refreshBattery();
+      if (_disposed) return;
 
       _batteryStateSubscription =
           _battery.onBatteryStateChanged.listen((state) async {
         // Specifically, check percentage to react.
-        _batteryLevel = await _battery.batteryLevel;
-        _updatePowerMode();
+        await _refreshBattery();
       });
 
       // Fallback timer to check every 5 minutes in case state hasn't changed
       // (sometimes discharging state doesn't trigger continuous events)
-      Timer.periodic(const Duration(minutes: 5), (_) async {
-        _batteryLevel = await _battery.batteryLevel;
-        _updatePowerMode();
-      });
+      _pollTimer =
+          Timer.periodic(const Duration(minutes: 5), (_) => _refreshBattery());
     } catch (e) {
       if (kDebugMode) {
         print("Error initializing BatteryOptimizationService: $e");
       }
+    }
+  }
+
+  Future<void> _refreshBattery() async {
+    try {
+      final level = await _battery.batteryLevel;
+      if (_disposed) return;
+      _batteryLevel = level;
+      _updatePowerMode();
+    } catch (error) {
+      debugPrint('Battery status unavailable: $error');
     }
   }
 
@@ -64,6 +74,8 @@ class BatteryOptimizationService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _pollTimer?.cancel();
     _batteryStateSubscription?.cancel();
     super.dispose();
   }

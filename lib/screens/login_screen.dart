@@ -37,11 +37,11 @@ class _LoginScreenState extends State<LoginScreen>
     super.initState();
     _staggerController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 500),
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _staggerController.forward();
+      if (mounted) _staggerController.forward();
       _clearLegacyPassword();
     });
   }
@@ -113,24 +113,12 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
   Widget _staggered(int index, Widget child) {
+    if (MediaQuery.disableAnimationsOf(context)) return child;
     final start = (index * 0.08).clamp(0.0, 0.6);
     final end = (start + 0.4).clamp(0.0, 1.0);
-    return SlideTransition(
-      position: Tween<Offset>(
-        begin: const Offset(0, 0.15),
-        end: Offset.zero,
-      ).animate(CurvedAnimation(
-        parent: _staggerController,
-        curve: Interval(start, end, curve: Curves.easeOutCubic),
-      )),
-      child: FadeTransition(
-        opacity: Tween<double>(begin: 0, end: 1).animate(CurvedAnimation(
-          parent: _staggerController,
-          curve: Interval(start, end, curve: Curves.easeOut),
-        )),
-        child: child,
-      ),
-    );
+    final slide = _staggerController.drive(CurveTween(curve: Interval(start, end, curve: Curves.easeOutCubic))).drive(Tween<Offset>(begin: const Offset(0, 0.15), end: Offset.zero));
+    final fade = _staggerController.drive(CurveTween(curve: Interval(start, end, curve: Curves.easeOut)));
+    return SlideTransition(position: slide, child: FadeTransition(opacity: fade, child: child));
   }
 
   @override

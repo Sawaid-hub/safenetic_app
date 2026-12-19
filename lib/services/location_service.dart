@@ -33,12 +33,14 @@ class LocationService {
     permissionGranted = await _location.hasPermission();
     if (permissionGranted == PermissionStatus.denied) {
       permissionGranted = await _location.requestPermission();
-      if (permissionGranted != PermissionStatus.granted) {
+      if (permissionGranted != PermissionStatus.granted &&
+          permissionGranted != PermissionStatus.grantedLimited) {
         return false;
       }
     }
 
-    return true;
+    return permissionGranted == PermissionStatus.granted ||
+        permissionGranted == PermissionStatus.grantedLimited;
   }
 
   Future<LocationData?> getCurrentLocation() async {
@@ -103,7 +105,8 @@ class LocationService {
 
       // When we reach here, permissions are granted and we can
       // continue accessing the position of the device.
-      return await geolocator.Geolocator.getCurrentPosition();
+      return await geolocator.Geolocator.getCurrentPosition()
+          .timeout(const Duration(seconds: 10));
     } catch (e) {
       if (kDebugMode) {
         print('Error getting position: $e');

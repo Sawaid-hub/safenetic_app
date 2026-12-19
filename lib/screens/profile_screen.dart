@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -10,7 +11,6 @@ import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:io';
-import 'dart:ui';
 import 'package:path_provider/path_provider.dart';
 import 'package:safenetic_app/services/ble_service.dart';
 import 'package:safenetic_app/constants/app_routes.dart';
@@ -36,6 +36,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   DatabaseService? _dbService;
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
   UserModel? _userData;
   String _locationText = 'Getting location...';
   int _guardianCount = 0;
@@ -75,27 +76,38 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
     _dbService = DatabaseService(uid: user.uid);
 
-    _dbService!.userData.listen((userData) {
+    _subscriptions.add(_dbService!.userData.listen((userData) {
       if (!mounted) return;
       setState(() => _userData = userData);
-    });
+    }));
 
-    _dbService!.guardians.listen((guardians) {
+    _subscriptions.add(_dbService!.guardians.listen((guardians) {
       if (!mounted) return;
       setState(() => _guardianCount = guardians.length);
-    });
+    }));
 
-    _dbService!.devices.listen((devices) {
+    _subscriptions.add(_dbService!.devices.listen((devices) {
       if (!mounted) return;
       setState(() => _deviceCount = devices.length);
-    });
+    }));
+  }
+
+  @override
+  void dispose() {
+    for (final subscription in _subscriptions) {
+      subscription.cancel();
+    }
+    super.dispose();
   }
 
   Future<void> _loadLocation() async {
     try {
       final locationService = LocationService();
       final loc = await locationService.getCurrentLocation();
-      if (loc != null && mounted) {
+      if (!mounted) return;
+      if (loc == null) {
+        setState(() => _locationText = 'Location unavailable');
+      } else {
         setState(() {
           _locationText =
               '${loc.latitude?.toStringAsFixed(3)}, ${loc.longitude?.toStringAsFixed(3)}';
@@ -181,7 +193,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xEE202A3A),
+      backgroundColor: const Color(0xFF202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppConstants.radiusXLarge)),
@@ -370,7 +382,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xEE202A3A),
+      backgroundColor: const Color(0xFF202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
             top: Radius.circular(AppConstants.radiusXLarge)),
@@ -509,7 +521,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xEE202A3A),
+      backgroundColor: const Color(0xFF202A3A),
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -589,82 +601,91 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Future<void> _openBleScanSheet() async {
     final ble = BleService.instance;
     await ble.startScan(force: true);
-    if (!mounted) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-                color: const Color(0xEE202A3A),
-                border: Border.all(color: Colors.white24),
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(28))),
-            child: StreamBuilder<List<ScanResult>>(
-              stream: ble.scanResults,
-              builder: (context, snapshot) {
-                final results = snapshot.data ?? [];
-                return Column(mainAxisSize: MainAxisSize.min, children: [
-                  Row(children: [
-                    const Expanded(
-                        child: Text('Nearby Bluetooth devices',
-                            style: AppTextStyles.h3)),
-                    IconButton(
-                        onPressed: () {
-                          ble.stopScan();
-                          Navigator.pop(ctx);
-                        },
-                        icon: const Icon(Icons.close))
-                  ]),
-                  if (results.isEmpty)
-                    const Padding(
-                        padding: EdgeInsets.all(28),
-                        child: CircularProgressIndicator())
-                  else
-                    ...results.map((r) => ListTile(
-                          leading: const Icon(Icons.bluetooth_searching,
-                              color: AppColors.info),
-                          title: Text(r.device.platformName),
-                          subtitle: Text('Signal ${r.rssi} dBm'),
-                          trailing: TextButton(
-                              onPressed: () async {
-                                await ble.stopScan();
-                                final paired = await ble.connect(r.device);
-                                if (paired && _dbService != null) {
-                                  final remoteId = r.device.remoteId.str;
-                                  final saved = await _dbService!.devices.first;
-                                  if (!saved.any((device) =>
-                                      device.macAddress == remoteId)) {
-                                    await _dbService!.addDevice(DeviceModel(
-                                        id: '',
-                                        name: r.device.platformName,
-                                        type: 'Smart Watch',
-                                        macAddress: remoteId,
-                                        isConnected: true));
+    if (!mounted) {
+      await ble.stopScan();
+      return;
+    }
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          child: SizedBox(
+            child: Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                  color: const Color(0xFF202A3A),
+                  border: Border.all(color: Colors.white24),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(28))),
+              child: StreamBuilder<List<ScanResult>>(
+                stream: ble.scanResults,
+                builder: (context, snapshot) {
+                  final results = snapshot.data ?? [];
+                  return Column(mainAxisSize: MainAxisSize.min, children: [
+                    Row(children: [
+                      const Expanded(
+                          child: Text('Nearby Bluetooth devices',
+                              style: AppTextStyles.h3)),
+                      IconButton(
+                          onPressed: () {
+                            ble.stopScan();
+                            Navigator.pop(ctx);
+                          },
+                          icon: const Icon(Icons.close))
+                    ]),
+                    if (results.isEmpty)
+                      const Padding(
+                          padding: EdgeInsets.all(28),
+                          child: Text(
+                              'No devices found yet. Check Bluetooth and permissions.',
+                              textAlign: TextAlign.center))
+                    else
+                      ...results.map((r) => ListTile(
+                            leading: const Icon(Icons.bluetooth_searching,
+                                color: AppColors.info),
+                            title: Text(r.device.platformName),
+                            subtitle: Text('Signal ${r.rssi} dBm'),
+                            trailing: TextButton(
+                                onPressed: () async {
+                                  await ble.stopScan();
+                                  final paired = await ble.connect(r.device);
+                                  if (paired && _dbService != null) {
+                                    final remoteId = r.device.remoteId.str;
+                                    final saved =
+                                        await _dbService!.devices.first;
+                                    if (!saved.any((device) =>
+                                        device.macAddress == remoteId)) {
+                                      await _dbService!.addDevice(DeviceModel(
+                                          id: '',
+                                          name: r.device.platformName,
+                                          type: 'Smart Watch',
+                                          macAddress: remoteId,
+                                          isConnected: true));
+                                    }
                                   }
-                                }
-                                if (ctx.mounted) Navigator.pop(ctx);
-                                if (mounted)
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                          content: Text(paired
-                                              ? 'Paired with ${r.device.platformName}'
-                                              : 'Could not pair with device')));
-                              },
-                              child: const Text('Pair')),
-                        )),
-                ]);
-              },
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  if (mounted)
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                            content: Text(paired
+                                                ? 'Paired with ${r.device.platformName}'
+                                                : 'Could not pair with device')));
+                                },
+                                child: const Text('Pair')),
+                          )),
+                  ]);
+                },
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+    } finally {
+      await ble.stopScan();
+    }
   }
 
   Widget _buildDialogField(
