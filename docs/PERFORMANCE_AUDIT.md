@@ -37,7 +37,7 @@ The ML thresholds, model input shapes, default foreground inference cadence and 
 3. Verify microphone permission denial, location permission denial, stale fixes, airplane mode, and no configured guardians.
 4. Reopen profile/settings/ML diagnostics repeatedly, reconnect wearables, sign out/in, and check memory and subscription counts.
 5. Profile an Android release/profile build in idle dashboard, scrolling, background, and active detection scenarios. Compare frame times, CPU, memory, wakeups and battery drain with the original revision under matched conditions.
-6. Background monitoring remains an existing scaffold, not automatically activated by this patch. Validate Android foreground-service permissions, lifecycle and delivery while the UI is unavailable before implementing/activating continuous background protection. The backend setup notice in README still applies.
+6. The follow-up opt-in background service and safety profiles are covered in [BACKGROUND_POWER_MODES.md](BACKGROUND_POWER_MODES.md). Validate Android foreground-service permissions, lifecycle and delivery while the UI is unavailable. The backend setup notice in README still applies.
 7. Voice command and sensitivity controls are still not backed by a fully verified detection policy; changing detection thresholds or sampling rates requires model validation. Production SOS delivery and security require separate emulator/backend/device tests.
 
 8. With the full noise model active, spectrogram extraction still executes synchronously. Profile this code path under realistic audio input and, if it causes UI jank, move preprocessing to a reusable worker isolate with output equivalence tests.

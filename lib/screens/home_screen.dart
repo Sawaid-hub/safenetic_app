@@ -75,8 +75,6 @@ class _HomeScreenState extends State<HomeScreen>
   // Fall Detection
   final MLService _mlService = MLService();
   SettingsProvider? _settings;
-  bool? _motionEnabled;
-  bool? _noiseEnabled;
   bool _isFallDetected = false;
   Timer? _fallAlertTimer;
   int _fallCountdown = 10;
@@ -278,6 +276,7 @@ class _HomeScreenState extends State<HomeScreen>
       _emergencySubscription = _background.events.listen((event) {
         if (!mounted ||
             event == null ||
+            event['owner'] != user?.uid ||
             _settings?.backgroundMonitoringEnabled != true) return;
         if (!_foreground) {
           // The service displays a local review notification while minimized.
@@ -321,16 +320,27 @@ class _HomeScreenState extends State<HomeScreen>
         _settings?.backgroundMonitoringEnabled != true) return;
     final type = prefs.getString('background_pending_detection');
     final timestamp = prefs.getInt('background_pending_detection_time');
+    final owner = prefs.getString('background_pending_detection_owner');
     final signal = _pendingSignal ??
         (type == null || timestamp == null
             ? null
-            : <String, dynamic>{'type': type, 'timestamp': timestamp});
+            : <String, dynamic>{
+                'type': type,
+                'timestamp': timestamp,
+                'owner': owner
+              });
     _pendingSignal = null;
     await prefs.remove('background_pending_detection');
     await prefs.remove('background_pending_detection_time');
-    if (!mounted || !_foreground || signal == null) return;
+    await prefs.remove('background_pending_detection_owner');
+    if (!mounted ||
+        !_foreground ||
+        signal == null ||
+        signal['owner'] != user?.uid) return;
     final time = signal['timestamp'] as int?;
-    if (time != null && DateTime.now().millisecondsSinceEpoch - time < 120000) {
+    if (time != null &&
+        DateTime.now().millisecondsSinceEpoch - time >= 0 &&
+        DateTime.now().millisecondsSinceEpoch - time < 120000) {
       _handleDetection(signal);
     }
   }
@@ -356,8 +366,6 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted || settings == null || user == null) return;
     final motion = settings.fallDetectionEnabled;
     final noise = settings.noiseDetectionEnabled;
-    _motionEnabled = motion;
-    _noiseEnabled = noise;
     final wantsBackground =
         settings.backgroundMonitoringEnabled && (motion || noise);
     final policy = MonitoringPolicy(
@@ -391,9 +399,15 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       if (wantsBackground && _foreground) {
         await _stopLocalMonitoring();
+        await _mlService.dispose();
         if (!mounted || !_foreground) return;
-        final started = await _background.startService(
-            motionEnabled: motion, noiseEnabled: noise);
+        bool started = false;
+        try {
+          started = await _background.startService(
+              motionEnabled: motion, noiseEnabled: noise, ownerId: user!.uid);
+        } catch (error) {
+          debugPrint('Background service start failed: $error');
+        }
         if (!mounted) {
           await _background.stopService();
           return;
@@ -439,6 +453,8 @@ class _HomeScreenState extends State<HomeScreen>
             if (distress && mounted && _foreground)
               _onDistressDetected(confidence);
           });
+      await _mlService.audioIdle;
+      if (!mounted) return;
       _localMotion = motion;
       _localNoise = noise;
     } finally {
@@ -453,7 +469,11 @@ class _HomeScreenState extends State<HomeScreen>
       _isFallDetected = true;
       _fallCountdown = _sosDelay.toInt();
     });
-    _showFallDetectedDialog();
+    final mode = _settings?.safetyMode ?? SafetyMode.balanced;
+    _showFallDetectedDialog(
+        alertType: mode == SafetyMode.driving || mode == SafetyMode.travelling
+            ? 'motion'
+            : 'fall');
   }
 
   void _onDistressDetected(double confidence) {
@@ -466,11 +486,24 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _showFallDetectedDialog({String alertType = 'fall'}) {
-    final isFall = alertType == 'fall';
-    final title = isFall ? 'Fall Detected!' : 'Distress Sound Detected!';
-    final description = isFall
-        ? 'A fall was detected. Emergency alert will be sent automatically.'
-        : 'A distress sound was detected. Emergency alert will be sent automatically.';
+    final mode = _settings?.safetyMode ?? SafetyMode.balanced;
+    final title = switch (alertType) {
+      'fall' => mode == SafetyMode.hiking
+          ? 'Possible hiking fall'
+          : 'Possible fall detected',
+      'motion' => mode == SafetyMode.driving
+          ? 'Unusual driving motion'
+          : 'Unusual travel motion',
+      _ => 'Distress sound detected',
+    };
+    final description = switch (alertType) {
+      'fall' =>
+        'Motion suggests a possible fall. Emergency alert will be sent unless cancelled.',
+      'motion' =>
+        'Unexpected motion was detected. This is not a confirmed collision. Emergency alert will be sent unless cancelled.',
+      _ =>
+        'A distress sound was detected. Emergency alert will be sent unless cancelled.',
+    };
     var countdownStarted = false;
     showDialog(
       context: context,
@@ -1053,8 +1086,9 @@ class _HomeScreenState extends State<HomeScreen>
                   0,
                   RepaintBoundary(
                     child: StatusCard(
-                      isMonitoring:
-                          _backgroundActive || _mlService.isMonitoring,
+                      isMonitoring: _backgroundActive ||
+                          (_mlService.isMonitoring &&
+                              (_localMotion || _mlService.isNoiseMonitoring)),
                       monitoringLabel:
                           '${_settings?.safetyMode.label ?? "Balanced"} · ${_backgroundActive ? "Background detection" : "While app is open"}',
                     ),

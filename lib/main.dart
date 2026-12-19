@@ -58,7 +58,7 @@ void main() async {
   // step 6: check if user did the onboarding yet
   await initOnboardingState();
 
-  // step 7: start the background service to keep it running
+  // step 7: configure the opt-in background service without starting it
   await BackgroundServiceManager().initialize();
 
   // step 8: get the device token for firestore

@@ -138,6 +138,7 @@ class MLService {
 
   /// Check if monitoring is active
   bool get isMonitoring => _isMonitoring;
+  bool get isNoiseMonitoring => _isMonitoring && _audioService.isListening;
 
   // =========================================================================
   // MONITORING

@@ -83,6 +83,11 @@ dependencies:
   flutter_local_notifications: ^20.1.0
   flutter_contacts: ^2.1.0
 
+dependency_overrides:
+  # Local Android plugin patch: release CPU wake lock and opt-in-only start.
+  flutter_background_service_android:
+    path: third_party/flutter_background_service_android
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
